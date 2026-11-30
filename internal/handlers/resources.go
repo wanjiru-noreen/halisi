@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"math"
 	"net/http"
 	"regexp"
 	"strconv"
@@ -871,7 +872,7 @@ func (input *addressInput) validate() error {
 	if (input.Latitude == nil) != (input.Longitude == nil) {
 		return &resourceValidation{"Provide both coordinates or leave both empty."}
 	}
-	if input.Latitude != nil && (*input.Latitude < -90 || *input.Latitude > 90 || *input.Longitude < -180 || *input.Longitude > 180) {
+	if input.Latitude != nil && (math.IsNaN(*input.Latitude) || math.IsInf(*input.Latitude, 0) || math.IsNaN(*input.Longitude) || math.IsInf(*input.Longitude, 0) || *input.Latitude < -90 || *input.Latitude > 90 || *input.Longitude < -180 || *input.Longitude > 180) {
 		return &resourceValidation{"Coordinates are outside the valid latitude or longitude range."}
 	}
 	return nil
