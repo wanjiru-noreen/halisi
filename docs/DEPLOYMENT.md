@@ -351,3 +351,13 @@ If a deployed application release experiences unforeseen issues after routing tr
 2. Navigate to **Deploys**.
 3. Select the previous successful deployment and click **Rollback**.
 4. Render immediately redeploys the previous release without rebuilding.
+
+---
+
+## 9. Production Preflight & Pending Live Verification
+
+Automated tests validate configuration rules (`config.ValidateProduction`), YAML Blueprint structure (`TestRenderBlueprintSpecification`), and security header generation (`TestSecurityHeaders`). The following checks remain **pending live Render deployment verification**:
+
+1. **Custom Domain & DNS**: Confirm `halisi.co.ke` and `www.halisi.co.ke` resolve to Render, TLS certificates are active, HTTP redirects to HTTPS, and a single canonical domain is enforced.
+2. **Startup Preflight in Render**: Confirm `bin/server --check-config` and `bin/server` startup validation succeed with all production `DATABASE_URL`, `PUBLIC_BASE_URL`, `SMTP_*`, `GOOGLE_*`, and `MPESA_*` environment variables populated in Render.
+3. **External Integrations & CSP**: Verify in the deployed environment that Google OAuth login, M-Pesa Daraja callbacks, SMTP email delivery, and outbound Google Maps links function properly under the configured Content Security Policy.
