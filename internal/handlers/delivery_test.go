@@ -369,11 +369,19 @@ func TestDeliveryManagementPostgres(t *testing.T) {
 	exec("UPDATE deliveries SET status='delivered',delivered_at=NOW() WHERE id=$1", delivery.ID)
 	reject("UPDATE deliveries SET status='assigned',delivered_at=NULL WHERE id=$1", delivery.ID)
 	w = check("customer", "GET", fmt.Sprintf("/api/customer/orders/%d", order), 200)
-	if err := json.Unmarshal(w.Body.Bytes(), &orderTrackingResp); err != nil {
+	var completedTracking struct {
+		Delivery *struct {
+			ID         int64   `json:"id"`
+			Status     string  `json:"status"`
+			RiderName  *string `json:"rider_name"`
+			RiderPhone *string `json:"rider_phone"`
+		} `json:"delivery"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &completedTracking); err != nil {
 		t.Fatal(err)
 	}
-	if orderTrackingResp.Delivery == nil || orderTrackingResp.Delivery.RiderPhone != nil {
-		t.Fatalf("expected rider_phone redacted after delivery completion: %+v", orderTrackingResp.Delivery)
+	if completedTracking.Delivery == nil || completedTracking.Delivery.RiderPhone != nil {
+		t.Fatalf("expected rider_phone redacted after delivery completion: %+v", completedTracking.Delivery)
 	}
 	for _, terminal := range []string{"cancelled", "failed"} {
 		terminalOrder := id("INSERT INTO orders(customer_id,vendor_id,address_id,status,total,delivery_address) VALUES($1,$2,$3,'confirmed',1000,'Street') RETURNING id", users["customer"], vendor, address)
@@ -387,11 +395,19 @@ func TestDeliveryManagementPostgres(t *testing.T) {
 			t.Fatalf("assign %s delivery: got %d want 422", terminal, w.Code)
 		}
 		w = check("customer", "GET", fmt.Sprintf("/api/customer/orders/%d", terminalOrder), 200)
-		if err := json.Unmarshal(w.Body.Bytes(), &orderTrackingResp); err != nil {
+		var terminalTracking struct {
+			Delivery *struct {
+				ID         int64   `json:"id"`
+				Status     string  `json:"status"`
+				RiderName  *string `json:"rider_name"`
+				RiderPhone *string `json:"rider_phone"`
+			} `json:"delivery"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &terminalTracking); err != nil {
 			t.Fatal(err)
 		}
-		if orderTrackingResp.Delivery == nil || orderTrackingResp.Delivery.RiderPhone != nil {
-			t.Fatalf("expected rider_phone redacted for %s delivery: %+v", terminal, orderTrackingResp.Delivery)
+		if terminalTracking.Delivery == nil || terminalTracking.Delivery.RiderPhone != nil {
+			t.Fatalf("expected rider_phone redacted for %s delivery: %+v", terminal, terminalTracking.Delivery)
 		}
 		reject("UPDATE deliveries SET status='assigned',rider_id=$2 WHERE order_id=$1", terminalOrder, users["rider"])
 	}
