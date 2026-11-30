@@ -104,16 +104,15 @@ cfg.MaxConnIdleTime = 5 * time.Minute
 ### Runbook 2: Reconciling Dirty Migration State
 - **Symptom**: `make migrate-version` reports `version=X dirty=true`. Further migrations fail with `migration failed: dirty database`.
 - **Cause**: A migration failed mid-execution or connection was severed during DDL.
-- **Action Steps**:
-  1. Connect to production database via management shell.
-  2. Inspect the partially applied tables or constraints in the target schema.
-  3. Manually clean up or complete the partial DDL operations in PostgreSQL.
-  4. Use the migration tool or direct query on `schema_migrations` to clear the dirty flag:
+- **Action Steps** *(Emergency recovery only — never a routine operation)*:
+  1. **Take a Verified Backup First**: Trigger an on-demand backup in Render or run `pg_dump "$DATABASE_URL" -Fc -f pre_dirty_repair_$(date +%Y%m%d_%H%M%S).dump` and verify the dump is non-empty.
+  2. **Inspect Partially Applied Migration**: Review the exact SQL in `internal/database/migrations/` for version `X` and inspect actual PostgreSQL schema objects (`\dt`, `\d <table>`, constraints).
+  3. **Confirm Schema Matches Recorded Version**: Manually repair or complete partial DDL so the physical schema matches the expected state of version `X`.
+  4. **Record Recovery Decision**: Document findings, SQL executed, and operator sign-off before clearing the dirty flag:
      ```sql
      UPDATE schema_migrations SET dirty = false WHERE version = X;
      ```
-  5. Run `make migrate-version` to confirm `dirty=false`.
-  6. Re-run `make migrate-up` to ensure clean forward progression.
+  5. Run `make migrate-version` to confirm `dirty=false`, then re-run `make migrate-up`.
 
 ### Runbook 3: Emergency Database Restoration
 - **Symptom**: Critical data corruption or catastrophic schema failure requiring full state restoration.
@@ -131,6 +130,7 @@ cfg.MaxConnIdleTime = 5 * time.Minute
      ```
   2. Verify connectivity with `make migrate-ping`.
   3. Verify schema state with `make migrate-version`.
+  4. **Verify Application Data Integrity**: Check row counts and referential consistency across `orders`, `order_items`, `payments`, `vendors`, `rider_profiles`, and `deliveries` before cutting over production traffic.
 
 ### Runbook 4: Emergency Application Rollback
 - **Symptom**: Newly deployed application version introduces a critical runtime bug.
