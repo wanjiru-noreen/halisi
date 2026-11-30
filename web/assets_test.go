@@ -23,6 +23,10 @@ func TestPageRendering(t *testing.T) {
 			wantSubstr: []string{
 				"Rider Dashboard",
 				"Active Deliveries",
+				"Checking verification status",
+				"All-time assigned deliveries",
+				"issue-modal-description",
+				"pagination-status",
 				"data-page=\"rider-dashboard\"",
 				"/static/js/rider-dashboard.js",
 			},
@@ -33,6 +37,8 @@ func TestPageRendering(t *testing.T) {
 			wantCode: http.StatusOK,
 			wantSubstr: []string{
 				"Assigned Deliveries",
+				"issue-modal-description",
+				"pagination-status",
 				"data-page=\"rider-deliveries\"",
 				"/static/js/rider-deliveries.js",
 			},
