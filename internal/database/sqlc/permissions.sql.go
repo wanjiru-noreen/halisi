@@ -63,15 +63,31 @@ func (q *Queries) ActiveAssignedDeliveries(ctx context.Context, riderID pgtype.I
 const assignedDeliveries = `-- name: AssignedDeliveries :many
 SELECT d.id,d.order_id,d.status,d.delivered_at,d.created_at,d.updated_at,d.dropoff_address AS delivery_address,d.pickup_address,u.phone
 FROM deliveries d JOIN orders o ON o.id=d.order_id JOIN users u ON u.id=o.customer_id
-WHERE d.rider_id=$1 
-ORDER BY d.id DESC 
+WHERE d.rider_id=$1
+  AND (
+    $4::text IS NULL
+    OR ($4::text = 'active' AND d.status IN ('assigned', 'picked_up'))
+    OR ($4::text = 'failed' AND d.status IN ('failed', 'cancelled'))
+    OR d.status = $4::text
+  )
+  AND (
+    $5::text IS NULL
+    OR d.id::text ILIKE '%' || $5::text || '%'
+    OR d.order_id::text ILIKE '%' || $5::text || '%'
+    OR d.pickup_address ILIKE '%' || $5::text || '%'
+    OR d.dropoff_address ILIKE '%' || $5::text || '%'
+    OR u.phone ILIKE '%' || $5::text || '%'
+  )
+ORDER BY d.id DESC
 LIMIT $2 OFFSET $3
 `
 
 type AssignedDeliveriesParams struct {
-	RiderID pgtype.Int8 `json:"rider_id"`
-	Limit   int32       `json:"limit"`
-	Offset  int32       `json:"offset"`
+	RiderID      pgtype.Int8 `json:"rider_id"`
+	Limit        int32       `json:"limit"`
+	Offset       int32       `json:"offset"`
+	StatusFilter pgtype.Text `json:"status_filter"`
+	SearchQuery  pgtype.Text `json:"search_query"`
 }
 
 type AssignedDeliveriesRow struct {
@@ -87,7 +103,13 @@ type AssignedDeliveriesRow struct {
 }
 
 func (q *Queries) AssignedDeliveries(ctx context.Context, arg AssignedDeliveriesParams) ([]AssignedDeliveriesRow, error) {
-	rows, err := q.db.Query(ctx, assignedDeliveries, arg.RiderID, arg.Limit, arg.Offset)
+	rows, err := q.db.Query(ctx, assignedDeliveries,
+		arg.RiderID,
+		arg.Limit,
+		arg.Offset,
+		arg.StatusFilter,
+		arg.SearchQuery,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -615,6 +637,38 @@ func (q *Queries) OwnedShop(ctx context.Context, userID int64) (Vendor, error) {
 		&i.ReviewedAt,
 		&i.ReviewVersion,
 		&i.CommissionRateBps,
+	)
+	return i, err
+}
+
+const riderDeliveryStats = `-- name: RiderDeliveryStats :one
+SELECT
+  COUNT(*) FILTER (WHERE status = 'assigned')::bigint AS assigned_count,
+  COUNT(*) FILTER (WHERE status = 'picked_up')::bigint AS picked_up_count,
+  COUNT(*) FILTER (WHERE status = 'delivered')::bigint AS delivered_count,
+  COUNT(*) FILTER (WHERE status IN ('failed', 'cancelled'))::bigint AS failed_count,
+  COUNT(*)::bigint AS total_count
+FROM deliveries
+WHERE rider_id = $1
+`
+
+type RiderDeliveryStatsRow struct {
+	AssignedCount  int64 `json:"assigned_count"`
+	PickedUpCount  int64 `json:"picked_up_count"`
+	DeliveredCount int64 `json:"delivered_count"`
+	FailedCount    int64 `json:"failed_count"`
+	TotalCount     int64 `json:"total_count"`
+}
+
+func (q *Queries) RiderDeliveryStats(ctx context.Context, riderID pgtype.Int8) (RiderDeliveryStatsRow, error) {
+	row := q.db.QueryRow(ctx, riderDeliveryStats, riderID)
+	var i RiderDeliveryStatsRow
+	err := row.Scan(
+		&i.AssignedCount,
+		&i.PickedUpCount,
+		&i.DeliveredCount,
+		&i.FailedCount,
+		&i.TotalCount,
 	)
 	return i, err
 }
