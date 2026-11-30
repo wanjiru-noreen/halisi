@@ -40,6 +40,22 @@ func TestRunPingFailsSafely(t *testing.T) {
 	}
 }
 
+func TestRunPingMalformedURLFailsSafely(t *testing.T) {
+	for _, raw := range []string{
+		"postgres://user:secret_pass@[invalid",
+		"://missing-scheme",
+	} {
+		t.Setenv("DATABASE_URL", raw)
+		err := run([]string{"ping"})
+		if err == nil {
+			t.Fatalf("expected ping to fail for malformed URL %q", raw)
+		}
+		if strings.Contains(err.Error(), "secret_pass") {
+			t.Fatalf("ping error exposed credentials for %q", raw)
+		}
+	}
+}
+
 func TestRunPingLive(t *testing.T) {
 	databaseURL := os.Getenv("TEST_DATABASE_URL")
 	if databaseURL == "" {
