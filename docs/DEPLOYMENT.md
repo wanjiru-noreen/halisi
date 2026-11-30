@@ -68,7 +68,7 @@ services:
     region: oregon
     branch: main
     autoDeploy: false
-    buildCommand: go build -o bin/server ./cmd/server && go build -o bin/migrate ./cmd/migrate
+    buildCommand: mkdir -p bin && go build -o bin/server ./cmd/server && go build -o bin/migrate ./cmd/migrate
     preDeployCommand: ./bin/migrate up
     startCommand: ./bin/server
     healthCheckPath: /health
@@ -140,22 +140,28 @@ Render follows a three-stage lifecycle for every deployment:
 
 ### Stage 1: Build Phase
 ```sh
-go build -o bin/server ./cmd/server && go build -o bin/migrate ./cmd/migrate
+mkdir -p bin && go build -o bin/server ./cmd/server && go build -o bin/migrate ./cmd/migrate
 ```
-- Compiles the Go server binary (`bin/server`) and migration utility (`bin/migrate`).
-- Static assets and templates from `web/` are embedded into the binaries.
-- Executables are placed into `./bin/` (which is excluded from Git via `.gitignore`).
+- Compiles the Go server binary (`bin/server`) and migration utility (`bin/migrate`) on a clean checkout.
+- Static assets, templates (`web/`), and SQL migrations (`internal/database/migrations/`) are embedded directly into the binaries via `//go:embed`.
+- Executables are placed into `./bin/` (excluded from Git via `.gitignore`).
 
 ### Stage 2: Pre-Deploy Phase
 ```sh
 ./bin/migrate up
 ```
 - Connects to the database specified by `DATABASE_URL`.
-- Applies any pending schema migrations up to the latest version.
+- Applies any pending schema migrations up to the latest version. Migrations are version-tracked (`schema_migrations`) and idempotent when re-run.
 - If migration fails:
   - Error logs are printed (with credentials masked).
   - The deployment stops immediately with a non-zero exit code.
   - The existing live instance continues serving traffic uninterrupted.
+- **Backward Compatibility**: Prefer additive, backward-compatible schema changes so the existing running instance continues operating smoothly while pre-deploy runs.
+
+### Promotion Workflow (`develop` → `main`)
+1. Feature branches merge into `develop` after PR review and CI checks pass. Merging into `develop` does **not** trigger a production deployment (`branch: main`, `autoDeploy: false`).
+2. When a release is ready, open and merge a release PR from `develop` into `main`.
+3. In the Render Dashboard, trigger **Manual Deploy** on the intended `main` commit.
 
 ### Stage 3: Start & Health Check Phase
 ```sh
@@ -199,7 +205,7 @@ Halisi securely stores vendor registration documents (certificates of incorporat
   - Directory permissions are restricted to `0700` and file permissions to `0600`.
   - Storage is isolated outside public HTTP routes using Go's `os.Root` jailed filesystem primitives.
   - Documents are accessible only to verified administrators via authenticated session-guarded handlers.
-- **Single Instance Constraint**: Render persistent disks attach to a single service instance. If scaling horizontally beyond one instance in the future, migrate to shared private object storage (e.g. S3 / GCS).
+- **Single Instance Constraint & Backup Notice**: Render persistent disks attach to a single service instance and persist across deployments, but they are **not** a substitute for backups. Schedule periodic exports of `/var/data/vendor-documents` alongside PostgreSQL backups. If scaling horizontally beyond one instance in the future, migrate to shared private object storage (e.g. S3 / GCS).
 
 ---
 
@@ -280,3 +286,14 @@ If a deployed application release experiences unforeseen issues after routing tr
 2. Navigate to **Deploys**.
 3. Select the previous successful deployment and click **Rollback**.
 4. Render immediately redeploys the previous release without rebuilding.
+
+> **Important**: Rolling back application code in Render does **not** automatically roll back database schema migrations. If a pre-deploy migration succeeded before the new release failed, either deploy a forward fix or assess data impact, take a database backup, and revert the schema manually via `./bin/migrate down`.
+
+### Post-Deployment Verification Checklist
+After every production deployment:
+1. **Liveness**: Confirm `GET /health` returns HTTP `200` with `{"status":"ok"}`.
+2. **Database Readiness**: Confirm `GET /health/db` returns HTTP `200` with `{"status":"ok"}`.
+3. **Storefront & Headers**: Load `GET /` over HTTPS and confirm HTTP `200` and security headers.
+4. **Authentication**: Verify `/login` and `/api/auth/me` session handling.
+5. **Core APIs**: Smoke-test catalog listing (`GET /api/products`) and verify protected routes return `401` when unauthenticated.
+6. **Logs & Disk**: Inspect Render runtime logs for startup errors and confirm `VENDOR_DOCUMENT_DIR` is writable.
