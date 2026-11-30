@@ -194,32 +194,92 @@ func TestReadiness_BlueprintSpecification(t *testing.T) {
 		t.Fatalf("could not read render.yaml at %q: %v", renderYAMLPath, err)
 	}
 
-	text := string(content)
-	checks := []string{
-		"databases:",
-		"name: halisi-postgres",
-		"postgresMajorVersion: \"17\"",
-		"ipAllowList: []",
-		"type: web",
-		"name: halisi",
-		"runtime: go",
-		"plan: starter",
-		"branch: main",
-		"buildCommand: go build -o bin/server ./cmd/server && go build -o bin/migrate ./cmd/migrate",
-		"preDeployCommand: ./bin/migrate up",
-		"startCommand: ./bin/server",
-		"healthCheckPath: /health",
-		"mountPath: /var/data",
-		"name: vendor-documents",
-		"fromDatabase:",
-		"property: connectionString",
-		"key: PGSSLMODE",
-		"value: require",
+	lines := strings.Split(strings.ReplaceAll(string(content), "\r\n", "\n"), "\n")
+	var section, svcName, dbName, subSection, envKey string
+	svcFields := map[string]string{}
+	diskFields := map[string]string{}
+	dbFields := map[string]string{}
+	envVars := map[string]map[string]string{}
+
+	for _, raw := range lines {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+			continue
+		}
+		indent := len(raw) - len(strings.TrimLeft(raw, " "))
+		if indent == 0 {
+			section = strings.TrimSuffix(trimmed, ":")
+			svcName, dbName, subSection, envKey = "", "", "", ""
+			continue
+		}
+		switch section {
+		case "databases":
+			if indent == 2 && strings.HasPrefix(trimmed, "- ") {
+				if k, v, ok := strings.Cut(strings.TrimPrefix(trimmed, "- "), ":"); ok && strings.TrimSpace(k) == "name" {
+					dbName = strings.Trim(strings.TrimSpace(v), `"'`)
+				}
+			} else if dbName == "halisi-postgres" {
+				if k, v, ok := strings.Cut(trimmed, ":"); ok {
+					dbFields[strings.TrimSpace(k)] = strings.Trim(strings.TrimSpace(v), `"'`)
+				}
+			}
+		case "services":
+			if indent == 2 && strings.HasPrefix(trimmed, "- ") {
+				svcName = ""
+				subSection, envKey = "", ""
+				if k, v, ok := strings.Cut(strings.TrimPrefix(trimmed, "- "), ":"); ok {
+					svcFields[strings.TrimSpace(k)] = strings.Trim(strings.TrimSpace(v), `"'`)
+				}
+			} else if indent == 4 {
+				envKey = ""
+				if trimmed == "disk:" || trimmed == "envVars:" {
+					subSection = strings.TrimSuffix(trimmed, ":")
+				} else {
+					subSection = ""
+					if k, v, ok := strings.Cut(trimmed, ":"); ok {
+						key := strings.TrimSpace(k)
+						val := strings.Trim(strings.TrimSpace(v), `"'`)
+						if key == "name" {
+							svcName = val
+						}
+						svcFields[key] = val
+					}
+				}
+			} else if svcName == "halisi" && subSection == "disk" {
+				if k, v, ok := strings.Cut(trimmed, ":"); ok {
+					diskFields[strings.TrimSpace(k)] = strings.Trim(strings.TrimSpace(v), `"'`)
+				}
+			} else if svcName == "halisi" && subSection == "envVars" {
+				if indent == 6 && strings.HasPrefix(trimmed, "- key:") {
+					envKey = strings.Trim(strings.TrimSpace(strings.TrimPrefix(trimmed, "- key:")), `"'`)
+					envVars[envKey] = map[string]string{}
+				} else if envKey != "" && trimmed != "fromDatabase:" {
+					if k, v, ok := strings.Cut(trimmed, ":"); ok {
+						envVars[envKey][strings.TrimSpace(k)] = strings.Trim(strings.TrimSpace(v), `"'`)
+					}
+				}
+			}
+		}
 	}
 
-	for _, check := range checks {
-		if !strings.Contains(text, check) {
-			t.Errorf("render.yaml missing readiness requirement: %q", check)
+	if dbName != "halisi-postgres" || dbFields["postgresMajorVersion"] != "17" || dbFields["ipAllowList"] != "[]" {
+		t.Fatalf("unexpected halisi-postgres blueprint config: name=%q fields=%v", dbName, dbFields)
+	}
+	if svcName != "halisi" || svcFields["type"] != "web" || svcFields["runtime"] != "go" || svcFields["plan"] != "starter" || svcFields["branch"] != "main" || svcFields["healthCheckPath"] != "/health" || svcFields["preDeployCommand"] != "./bin/migrate up" || svcFields["startCommand"] != "./bin/server" {
+		t.Fatalf("unexpected halisi service blueprint config: %v", svcFields)
+	}
+	if !strings.Contains(svcFields["buildCommand"], "go build -o bin/server ./cmd/server") || !strings.Contains(svcFields["buildCommand"], "go build -o bin/migrate ./cmd/migrate") {
+		t.Fatalf("unexpected buildCommand: %q", svcFields["buildCommand"])
+	}
+	if diskFields["name"] != "vendor-documents" || diskFields["mountPath"] != "/var/data" {
+		t.Fatalf("unexpected disk config: %v", diskFields)
+	}
+	if envVars["PGSSLMODE"]["value"] != "require" || envVars["DATABASE_URL"]["property"] != "connectionString" {
+		t.Fatalf("unexpected database env config: %v %v", envVars["PGSSLMODE"], envVars["DATABASE_URL"])
+	}
+	for _, secret := range []string{"PUBLIC_BASE_URL", "SMTP_HOST", "SMTP_FROM", "SMTP_USERNAME", "SMTP_PASSWORD", "GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "MPESA_ENV", "MPESA_CONSUMER_KEY", "MPESA_CONSUMER_SECRET", "MPESA_SHORT_CODE", "MPESA_PASSKEY", "MPESA_TRANSACTION_TYPE"} {
+		if envVars[secret]["sync"] != "false" {
+			t.Errorf("secret %q must have sync: false in render.yaml", secret)
 		}
 	}
 }
