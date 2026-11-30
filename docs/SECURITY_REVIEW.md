@@ -4,17 +4,17 @@ This document records the pre-launch security audit, architectural safeguards, v
 
 ---
 
-## 1. Executive Summary
+## 1. Executive Summary & Verification Evidence
 
-| Category | Status | Verified Safeguards |
+| Category | Verification Tier | Supporting Tests / Evidence |
 |---|---|---|
-| **Authentication & Sessions** | Verified | Secure HTTP-only cookies, SameSite=Lax, Secure flag in production, cryptographically secure session IDs, attempt rate limiting. |
-| **Role-Based Access Control** | Verified | Context-based identity injection, strict role segregation (`Customer`, `Vendor`, `Rider`, `Admin`), resource ownership enforcement. |
-| **KYC & Document Storage** | Verified | Stored outside public web root, path traversal prevention, magic bytes MIME inspection, strictly authenticated downloads. |
-| **Database & Transactions** | Verified | 100% parameterized queries via `sqlc`/`pgx`, strict transaction rollback semantics, connection string credential masking. |
-| **Payments & Order Integrity** | Verified | Server-side authoritative pricing from order records, unique per-attempt callback tokens, strict phone format validation. |
-| **HTTP Transport & Security** | Verified | Strict-Transport-Security (HSTS), X-Content-Type-Options, X-Frame-Options: DENY, Referrer-Policy, Content-Security-Policy. |
-| **Performance Benchmarks** | Verified | Zero-allocation attempt limiting, sub-microsecond security header injection, 400k+ req/sec router dispatching. |
+| **Authentication & Sessions** | Automated (Unit + PostgreSQL Integration) | `internal/handlers/auth_test.go`, `internal/middleware/roles_test.go`, `TestRolesIntegrationPostgres` |
+| **Role-Based Access Control** | Automated (Unit + PostgreSQL Integration) | `TestRolesIntegrationPostgres`, `TestDeliveryManagementPostgres`, `TestRiderRegistrationPostgres` |
+| **KYC & Document Storage** | Automated (Unit + Storage Integration) | `internal/storage/*_test.go`, `TestValidateVendorDocDirSymlink`, vendor onboarding integration tests |
+| **Database & Transactions** | Automated (Unit + PostgreSQL Integration) | `TestMigratorProductionTLSEnforced`, `TestBuildMigrationDSN`, `TestRolesIntegrationPostgres` (stock reservation & rollback) |
+| **Payments & Order Integrity** | Automated (Unit + PostgreSQL Integration) | `TestRolesIntegrationPostgres` (checkout, duplicate M-Pesa callback idempotency, pre-STK failure recovery) |
+| **HTTP Transport & Security** | Automated (Unit) + Live Verification Pending | `TestSecurityHeaders` (HSTS conditional on TLS / Render `X-Forwarded-Proto: https`, CSP, X-Frame-Options) |
+| **Performance Microbenchmarks** | Microbenchmark (Isolated CPU only) | `BenchmarkAttemptLimiter`, `BenchmarkSecurityHeaders`, `BenchmarkRouteDispatch` (excludes DB & network I/O) |
 
 ---
 
@@ -71,17 +71,19 @@ This document records the pre-launch security audit, architectural safeguards, v
 
 ### 2.6. Network Transport & HTTP Security Headers
 - **HTTP Strict Transport Security (HSTS)**:
-  - Enforced when running on HTTPS or behind an SSL-terminating reverse proxy (`X-Forwarded-Proto: https`).
-  - Configuration: `Strict-Transport-Security: max-age=63072000; includeSubDomains; preload`.
+  - Enforced when running on direct TLS or behind Render's TLS-terminating reverse proxy (`X-Forwarded-Proto: https`, which Render's edge proxy overwrites on inbound client requests).
+  - Configuration: `Strict-Transport-Security: max-age=63072000; includeSubDomains` (`preload` omitted until all subdomains are verified HTTPS-ready).
 - **Defensive Headers**:
   - `X-Content-Type-Options: nosniff`: Prevents MIME-sniffing exploits.
   - `X-Frame-Options: DENY`: Prevents clickjacking attacks.
-  - `Referrer-Policy: strict-origin-when-cross-origin`: Restricts referrer information leakage.
-  - `Content-Security-Policy`: Restricts resource loading to trusted origins.
+  - `Referrer-Policy: same-origin`: Restricts referrer information leakage.
+  - `Content-Security-Policy`: Restricts resource loading to trusted origins (`'self'`).
 
 ---
 
-## 3. Measured Performance Benchmarks
+## 3. Isolated Microbenchmarks (Not Production Throughput)
+
+The following **isolated CPU microbenchmarks** measure single-function overhead only. They exclude PostgreSQL queries, network latency, external payment/email calls, and concurrent production traffic, and must not be interpreted as end-to-end production throughput.
 
 Microbenchmarks were conducted on an Intel(R) Core(TM) i5-10210U CPU @ 1.60GHz running on Windows 64-bit with Go 1.24.
 
