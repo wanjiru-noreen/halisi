@@ -17,6 +17,11 @@ SET rider_id = $1,
     status = 'assigned'
 WHERE d.id = $2
   AND d.status IN ('pending', 'assigned')
+  AND (
+      $3::bigint IS NULL
+      OR ($3::bigint = 0 AND d.rider_id IS NULL)
+      OR d.rider_id = $3::bigint
+  )
   AND EXISTS (
       SELECT 1 FROM users u
       JOIN rider_profiles rp ON rp.user_id = u.id
@@ -26,12 +31,13 @@ RETURNING d.id, d.order_id, d.rider_id, d.status, d.delivered_at, d.created_at, 
 `
 
 type AdminAssignDeliveryParams struct {
-	RiderID pgtype.Int8 `json:"rider_id"`
-	ID      int64       `json:"id"`
+	RiderID         pgtype.Int8 `json:"rider_id"`
+	ID              int64       `json:"id"`
+	ExpectedRiderID pgtype.Int8 `json:"expected_rider_id"`
 }
 
 func (q *Queries) AdminAssignDelivery(ctx context.Context, arg AdminAssignDeliveryParams) (Delivery, error) {
-	row := q.db.QueryRow(ctx, adminAssignDelivery, arg.RiderID, arg.ID)
+	row := q.db.QueryRow(ctx, adminAssignDelivery, arg.RiderID, arg.ID, arg.ExpectedRiderID)
 	var i Delivery
 	err := row.Scan(
 		&i.ID,
@@ -63,6 +69,11 @@ WHERE d.id = $2
   AND d.vendor_id = v.id
   AND v.user_id = $3
   AND d.status IN ('pending', 'assigned')
+  AND (
+      $4::bigint IS NULL
+      OR ($4::bigint = 0 AND d.rider_id IS NULL)
+      OR d.rider_id = $4::bigint
+  )
   AND EXISTS (
       SELECT 1 FROM users u
       JOIN rider_profiles rp ON rp.user_id = u.id
@@ -72,13 +83,19 @@ RETURNING d.id, d.order_id, d.rider_id, d.status, d.delivered_at, d.created_at, 
 `
 
 type AssignOwnedDeliveryParams struct {
-	RiderID      pgtype.Int8 `json:"rider_id"`
-	ID           int64       `json:"id"`
-	VendorUserID int64       `json:"vendor_user_id"`
+	RiderID         pgtype.Int8 `json:"rider_id"`
+	ID              int64       `json:"id"`
+	VendorUserID    int64       `json:"vendor_user_id"`
+	ExpectedRiderID pgtype.Int8 `json:"expected_rider_id"`
 }
 
 func (q *Queries) AssignOwnedDelivery(ctx context.Context, arg AssignOwnedDeliveryParams) (Delivery, error) {
-	row := q.db.QueryRow(ctx, assignOwnedDelivery, arg.RiderID, arg.ID, arg.VendorUserID)
+	row := q.db.QueryRow(ctx, assignOwnedDelivery,
+		arg.RiderID,
+		arg.ID,
+		arg.VendorUserID,
+		arg.ExpectedRiderID,
+	)
 	var i Delivery
 	err := row.Scan(
 		&i.ID,
@@ -229,25 +246,54 @@ func (q *Queries) DeliveryWithRider(ctx context.Context, id int64) (DeliveryWith
 }
 
 const listApprovedRiders = `-- name: ListApprovedRiders :many
-SELECT u.id AS user_id, rp.full_name, rp.phone, rp.city, rp.status, rp.created_at
+SELECT
+  u.id AS user_id,
+  rp.full_name,
+  rp.phone,
+  rp.city,
+  rp.status,
+  rp.created_at,
+  COUNT(d.id) FILTER (WHERE d.status IN ('assigned', 'picked_up'))::bigint AS active_deliveries_count
 FROM users u
 JOIN rider_profiles rp ON rp.user_id = u.id
-WHERE u.role = 'rider' AND rp.status = 'approved'
-ORDER BY rp.full_name ASC
-LIMIT 100
+LEFT JOIN deliveries d ON d.rider_id = u.id AND d.status IN ('assigned', 'picked_up')
+WHERE u.role = 'rider'
+  AND rp.status = 'approved'
+  AND ($1::text IS NULL OR LOWER(rp.city) = LOWER($1::text))
+  AND (
+    $2::text IS NULL
+    OR rp.full_name ILIKE '%' || $2::text || '%'
+    OR rp.city ILIKE '%' || $2::text || '%'
+  )
+GROUP BY u.id, rp.full_name, rp.phone, rp.city, rp.status, rp.created_at
+ORDER BY rp.full_name ASC, u.id ASC
+LIMIT $4::int OFFSET $3::int
 `
 
-type ListApprovedRidersRow struct {
-	UserID    int64              `json:"user_id"`
-	FullName  string             `json:"full_name"`
-	Phone     string             `json:"phone"`
-	City      string             `json:"city"`
-	Status    string             `json:"status"`
-	CreatedAt pgtype.Timestamptz `json:"created_at"`
+type ListApprovedRidersParams struct {
+	City        pgtype.Text `json:"city"`
+	SearchQuery pgtype.Text `json:"search_query"`
+	PageOffset  int32       `json:"page_offset"`
+	PageLimit   int32       `json:"page_limit"`
 }
 
-func (q *Queries) ListApprovedRiders(ctx context.Context) ([]ListApprovedRidersRow, error) {
-	rows, err := q.db.Query(ctx, listApprovedRiders)
+type ListApprovedRidersRow struct {
+	UserID                int64              `json:"user_id"`
+	FullName              string             `json:"full_name"`
+	Phone                 string             `json:"phone"`
+	City                  string             `json:"city"`
+	Status                string             `json:"status"`
+	CreatedAt             pgtype.Timestamptz `json:"created_at"`
+	ActiveDeliveriesCount int64              `json:"active_deliveries_count"`
+}
+
+func (q *Queries) ListApprovedRiders(ctx context.Context, arg ListApprovedRidersParams) ([]ListApprovedRidersRow, error) {
+	rows, err := q.db.Query(ctx, listApprovedRiders,
+		arg.City,
+		arg.SearchQuery,
+		arg.PageOffset,
+		arg.PageLimit,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -262,6 +308,7 @@ func (q *Queries) ListApprovedRiders(ctx context.Context) ([]ListApprovedRidersR
 			&i.City,
 			&i.Status,
 			&i.CreatedAt,
+			&i.ActiveDeliveriesCount,
 		); err != nil {
 			return nil, err
 		}
