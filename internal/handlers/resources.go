@@ -504,7 +504,7 @@ func (h *Resources) getCustomerOrder(_ http.ResponseWriter, r *http.Request, own
 			name := riderName.String
 			d.RiderName = &name
 		}
-		if riderPhone.Valid && riderPhone.String != "" {
+		if riderPhone.Valid && riderPhone.String != "" && (d.Status == "assigned" || d.Status == "picked_up") {
 			phone := riderPhone.String
 			d.RiderPhone = &phone
 		}
@@ -557,7 +557,7 @@ func (h *Resources) resourceError(w http.ResponseWriter, err error) {
 		writeJSON(w, 422, map[string]string{"error": err.Error()})
 	case errors.Is(err, errResourceConflict):
 		writeJSON(w, 409, map[string]string{"error": "Resource is in use or already exists."})
-	case errors.Is(err, services.ErrVendorReviewStale):
+	case errors.Is(err, services.ErrVendorReviewStale), errors.Is(err, services.ErrDeliveryAssignmentConflict):
 		writeJSON(w, 409, map[string]string{"error": err.Error()})
 	case errors.As(err, &pgErr) && (pgErr.Code == "23503" || pgErr.Code == "23505"):
 		writeJSON(w, 409, map[string]string{"error": "Resource is in use or already exists."})
