@@ -52,7 +52,39 @@ SELECT o.* FROM orders o JOIN vendors v ON v.id=o.vendor_id WHERE o.id=$1 AND v.
 -- name: AssignedDeliveries :many
 SELECT d.id,d.order_id,d.status,d.delivered_at,d.created_at,d.updated_at,d.dropoff_address AS delivery_address,d.pickup_address,u.phone
 FROM deliveries d JOIN orders o ON o.id=d.order_id JOIN users u ON u.id=o.customer_id
-WHERE d.rider_id=$1 ORDER BY d.id DESC LIMIT 100;
+WHERE d.rider_id=$1
+  AND (
+    sqlc.narg(status_filter)::text IS NULL
+    OR (sqlc.narg(status_filter)::text = 'active' AND d.status IN ('assigned', 'picked_up'))
+    OR (sqlc.narg(status_filter)::text = 'failed' AND d.status IN ('failed', 'cancelled'))
+    OR d.status = sqlc.narg(status_filter)::text
+  )
+  AND (
+    sqlc.narg(search_query)::text IS NULL
+    OR d.id::text ILIKE '%' || sqlc.narg(search_query)::text || '%'
+    OR d.order_id::text ILIKE '%' || sqlc.narg(search_query)::text || '%'
+    OR d.pickup_address ILIKE '%' || sqlc.narg(search_query)::text || '%'
+    OR d.dropoff_address ILIKE '%' || sqlc.narg(search_query)::text || '%'
+    OR u.phone ILIKE '%' || sqlc.narg(search_query)::text || '%'
+  )
+ORDER BY d.id DESC
+LIMIT $2 OFFSET $3;
+
+-- name: RiderDeliveryStats :one
+SELECT
+  COUNT(*) FILTER (WHERE status = 'assigned')::bigint AS assigned_count,
+  COUNT(*) FILTER (WHERE status = 'picked_up')::bigint AS picked_up_count,
+  COUNT(*) FILTER (WHERE status = 'delivered')::bigint AS delivered_count,
+  COUNT(*) FILTER (WHERE status IN ('failed', 'cancelled'))::bigint AS failed_count,
+  COUNT(*)::bigint AS total_count
+FROM deliveries
+WHERE rider_id = $1;
+
+-- name: ActiveAssignedDeliveries :many
+SELECT d.id,d.order_id,d.status,d.delivered_at,d.created_at,d.updated_at,d.dropoff_address AS delivery_address,d.pickup_address,u.phone
+FROM deliveries d JOIN orders o ON o.id=d.order_id JOIN users u ON u.id=o.customer_id
+WHERE d.rider_id=$1 AND d.status IN ('assigned', 'picked_up')
+ORDER BY d.id DESC;
 
 -- name: AssignedDelivery :one
 SELECT d.id,d.order_id,d.status,d.delivered_at,d.created_at,d.updated_at,d.dropoff_address AS delivery_address,d.pickup_address,u.phone

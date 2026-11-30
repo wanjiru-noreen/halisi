@@ -285,6 +285,10 @@ func TestRoleResourcesPostgres(t *testing.T) {
 	request("v1", "DELETE", fmt.Sprintf("/api/vendor/products/%d", created.Product.ID), nil, 204)
 	request("v1", "GET", fmt.Sprintf("/api/vendor/products/%d", created.Product.ID), nil, 403)
 	request("r1", "GET", fmt.Sprintf("/api/rider/deliveries/%d", d1), nil, 200)
+	request("r1", "GET", "/rider/deliveries", nil, 200)
+	request("c1", "GET", "/rider/deliveries", nil, 403)
+	request("v1", "GET", "/rider/deliveries", nil, 403)
+	request("admin", "GET", "/rider/deliveries", nil, 403)
 	request("r1", "GET", fmt.Sprintf("/api/rider/deliveries/%d", d2), nil, 403)
 	request("r1", "GET", fmt.Sprintf("/api/rider/deliveries/%d", unassigned), nil, 403)
 	request("r1", "PATCH", fmt.Sprintf("/api/rider/deliveries/%d", d2), map[string]string{"status": "picked_up"}, 403)
@@ -314,6 +318,65 @@ func TestRoleResourcesPostgres(t *testing.T) {
 	request("r1", "PATCH", fmt.Sprintf("/api/rider/deliveries/%d", failedDelivery), map[string]string{"status": "failed"}, 403)
 	if err := pool.QueryRow(ctx, "SELECT reserved_quantity FROM vendor_inventory WHERE product_id=$1", p1).Scan(&reserved); err != nil || reserved != 0 {
 		t.Fatal("repeated failed transition changed reserved stock")
+	}
+	if _, err := pool.Exec(ctx, "UPDATE vendor_inventory SET reserved_quantity=2 WHERE product_id=$1", p1); err != nil {
+		t.Fatal(err)
+	}
+	pickedUpFailOrder := id("INSERT INTO orders(customer_id,vendor_id,address_id,status,total,delivery_address) VALUES($1,$2,$3,'confirmed',2000,'PickedUp Failure test') RETURNING id", users["c1"], v1, a1)
+	if _, err := pool.Exec(ctx, `INSERT INTO order_items(order_id,vendor_id,product_id,quantity,unit_price) VALUES($1,$2,$3,2,1000)`, pickedUpFailOrder, v1, p1); err != nil {
+		t.Fatal(err)
+	}
+	pickedUpFailDelivery := id("UPDATE deliveries SET rider_id=$2,status='assigned' WHERE order_id=$1 RETURNING id", pickedUpFailOrder, users["r1"])
+	request("r1", "PATCH", fmt.Sprintf("/api/rider/deliveries/%d", pickedUpFailDelivery), map[string]string{"status": "picked_up"}, 200)
+	request("r1", "PATCH", fmt.Sprintf("/api/rider/deliveries/%d", pickedUpFailDelivery), map[string]string{"status": "failed"}, 200)
+	if err := pool.QueryRow(ctx, "SELECT reserved_quantity FROM vendor_inventory WHERE product_id=$1", p1).Scan(&reserved); err != nil || reserved != 2 {
+		t.Fatal("failed delivery after pickup released reserved stock")
+	}
+	if _, err := pool.Exec(ctx, "UPDATE vendor_inventory SET reserved_quantity=0 WHERE product_id=$1", p1); err != nil {
+		t.Fatal(err)
+	}
+	request("r1", "GET", "/api/rider/deliveries?limit=0", nil, 422)
+	request("r1", "GET", "/api/rider/deliveries?limit=101", nil, 422)
+	request("r1", "GET", "/api/rider/deliveries?limit=abc", nil, 422)
+	request("r1", "GET", "/api/rider/deliveries?offset=-1", nil, 422)
+	request("r1", "GET", "/api/rider/deliveries?status=unknown", nil, 422)
+	_, body = request("r1", "GET", "/api/rider/deliveries?limit=1&offset=0", nil, 200)
+	var pagedDeliveries struct {
+		Deliveries []struct {
+			ID     int64  `json:"id"`
+			Status string `json:"status"`
+		} `json:"deliveries"`
+		HasMore bool `json:"has_more"`
+		Stats   struct {
+			TotalCount int64 `json:"total_count"`
+		} `json:"stats"`
+	}
+	if err := json.Unmarshal(body, &pagedDeliveries); err != nil || len(pagedDeliveries.Deliveries) != 1 || !pagedDeliveries.HasMore || pagedDeliveries.Stats.TotalCount < 3 {
+		t.Fatalf("unexpected paginated rider deliveries response: %s", body)
+	}
+	_, body = request("r1", "GET", "/api/rider/deliveries?status=delivered&q=Delivery", nil, 200)
+	var filteredDeliveries struct {
+		Deliveries []struct {
+			Status string `json:"status"`
+		} `json:"deliveries"`
+	}
+	if err := json.Unmarshal(body, &filteredDeliveries); err != nil {
+		t.Fatal(err)
+	}
+	for _, item := range filteredDeliveries.Deliveries {
+		if item.Status != "delivered" {
+			t.Fatalf("expected only delivered items, got %q", item.Status)
+		}
+	}
+	if _, err := pool.Exec(ctx, "UPDATE rider_profiles SET status='suspended' WHERE user_id=$1", users["r1"]); err != nil {
+		t.Fatal(err)
+	}
+	request("r1", "GET", "/api/rider/deliveries", nil, 403)
+	request("r1", "GET", "/rider/dashboard", nil, 403)
+	request("r1", "GET", "/rider/deliveries", nil, 403)
+	request("r1", "PATCH", fmt.Sprintf("/api/rider/deliveries/%d", d1), map[string]string{"status": "picked_up"}, 403)
+	if _, err := pool.Exec(ctx, "UPDATE rider_profiles SET status='approved' WHERE user_id=$1", users["r1"]); err != nil {
+		t.Fatal(err)
 	}
 	if _, err := pool.Exec(ctx, "UPDATE deliveries SET rider_id=$1 WHERE id=$2", users["r1"], d2); err != nil {
 		t.Fatal(err)
