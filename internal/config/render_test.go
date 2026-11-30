@@ -279,8 +279,9 @@ func TestRenderBlueprintRejectsMissingSyncFalse(t *testing.T) {
 	if err != nil {
 		t.Fatalf("failed to read render.yaml at %q: %v", manifestPath, err)
 	}
-	broken := strings.Replace(string(content), "      - key: SMTP_PASSWORD\n        sync: false", "      - key: SMTP_PASSWORD\n        sync: true", 1)
-	if broken == string(content) {
+	normalized := strings.ReplaceAll(string(content), "\r\n", "\n")
+	broken := strings.Replace(normalized, "      - key: SMTP_PASSWORD\n        sync: false", "      - key: SMTP_PASSWORD\n        sync: true", 1)
+	if broken == normalized {
 		t.Fatal("failed to construct test fixture missing sync: false")
 	}
 	if err := parseAndValidateRenderBlueprint(broken); err == nil {
