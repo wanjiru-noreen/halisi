@@ -36,16 +36,24 @@ const stepAssigned = document.getElementById("step-assigned");
 const stepPickedUp = document.getElementById("step-picked-up");
 const stepDelivered = document.getElementById("step-delivered");
 
-// Issue confirmation modal
 const issueModal = document.getElementById("issue-modal");
+const issueModalDescription = document.getElementById("issue-modal-description");
 const issueCancel = document.getElementById("issue-cancel");
 const issueConfirm = document.getElementById("issue-confirm");
+const paginationStatus = document.getElementById("pagination-status");
 
-// State
 let allDeliveries = [];
+let activeDeliveriesList = [];
+let serverStats = null;
 let currentFilter = "all";
 let currentSearch = "";
 let pendingIssueDeliveryId = null;
+let currentOffset = 0;
+let hasMore = false;
+const pageSize = 100;
+const inFlightUpdates = new Set();
+let lastFocusedElement = null;
+let searchTimer = null;
 
 function showError(msg) {
   if (!errorBanner) return;
@@ -315,11 +323,11 @@ function renderDeliveryRow(delivery) {
   return row;
 }
 
-function updateStats(deliveries) {
-  const assigned = deliveries.filter((d) => d.status === "assigned").length;
-  const pickedUp = deliveries.filter((d) => d.status === "picked_up").length;
-  const delivered = deliveries.filter((d) => d.status === "delivered").length;
-  const total = deliveries.length;
+function updateStats() {
+  const assigned = serverStats ? Number(serverStats.assigned_count || 0) : activeDeliveriesList.filter((d) => d.status === "assigned").length;
+  const pickedUp = serverStats ? Number(serverStats.picked_up_count || 0) : activeDeliveriesList.filter((d) => d.status === "picked_up").length;
+  const delivered = serverStats ? Number(serverStats.delivered_count || 0) : allDeliveries.filter((d) => d.status === "delivered").length;
+  const total = serverStats ? Number(serverStats.total_count || 0) : allDeliveries.length;
 
   if (statAssigned) statAssigned.textContent = String(assigned);
   if (statPickedUp) statPickedUp.textContent = String(pickedUp);
@@ -331,10 +339,9 @@ function updateStats(deliveries) {
 }
 
 function renderUI() {
-  updateStats(allDeliveries);
+  updateStats();
 
-  // 1. Active Deliveries
-  const activeDeliveries = allDeliveries.filter((d) => d.status === "assigned" || d.status === "picked_up");
+  const activeDeliveries = activeDeliveriesList.filter((d) => d.status === "assigned" || d.status === "picked_up");
   if (activeList) {
     activeList.replaceChildren();
     if (activeDeliveries.length === 0) {
@@ -353,46 +360,49 @@ function renderUI() {
     }
   }
 
-  // 2. Filtered list
+  if (paginationStatus) {
+    if (allDeliveries.length > 0) {
+      const totalLabel = serverStats && currentFilter === "all" && !currentSearch.trim()
+        ? ` of ${Number(serverStats.total_count || allDeliveries.length)}`
+        : "";
+      paginationStatus.textContent = hasMore
+        ? `Showing ${allDeliveries.length}${totalLabel} deliveries (more available)`
+        : `Showing ${allDeliveries.length}${totalLabel} deliveries`;
+      paginationStatus.hidden = false;
+    } else {
+      paginationStatus.hidden = true;
+    }
+  }
+
   if (deliveriesList) {
     deliveriesList.replaceChildren();
-    let filtered = allDeliveries;
-
-    if (currentFilter === "active") {
-      filtered = filtered.filter((d) => d.status === "assigned" || d.status === "picked_up");
-    } else if (currentFilter === "delivered") {
-      filtered = filtered.filter((d) => d.status === "delivered");
-    } else if (currentFilter === "failed") {
-      filtered = filtered.filter((d) => d.status === "failed" || d.status === "cancelled");
-    }
-
-    if (currentSearch.trim()) {
-      const q = currentSearch.trim().toLowerCase();
-      filtered = filtered.filter((d) => {
-        return (
-          String(d.id).includes(q) ||
-          String(d.order_id).includes(q) ||
-          (d.pickup_address && d.pickup_address.toLowerCase().includes(q)) ||
-          (d.delivery_address && d.delivery_address.toLowerCase().includes(q)) ||
-          (d.phone && d.phone.toLowerCase().includes(q))
-        );
-      });
-    }
-
-    if (filtered.length === 0) {
+    if (allDeliveries.length === 0) {
       const empty = document.createElement("div");
       empty.className = "py-8 text-center text-sm text-stone-500";
-      empty.textContent = allDeliveries.length === 0
+      empty.textContent = currentFilter === "all" && !currentSearch.trim()
         ? "No deliveries assigned to your account yet."
         : "No deliveries match your selected filters.";
       deliveriesList.append(empty);
     } else {
-      filtered.forEach((d) => deliveriesList.append(renderDeliveryRow(d)));
+      allDeliveries.forEach((d) => deliveriesList.append(renderDeliveryRow(d)));
+      if (hasMore) {
+        const loadMoreWrap = document.createElement("div");
+        loadMoreWrap.className = "pt-2 text-center";
+        const loadMoreBtn = document.createElement("button");
+        loadMoreBtn.type = "button";
+        loadMoreBtn.className = "w-full rounded-2xl border border-stone-300 bg-white py-3 text-sm font-semibold text-stone-700 hover:bg-stone-50 disabled:opacity-50 disabled:cursor-not-allowed";
+        loadMoreBtn.textContent = "Load More Deliveries";
+        loadMoreBtn.addEventListener("click", (e) => loadDeliveries(false, e.currentTarget));
+        loadMoreWrap.append(loadMoreBtn);
+        deliveriesList.append(loadMoreWrap);
+      }
     }
   }
 }
 
 async function handleStatusChange(deliveryId, newStatus, btn) {
+  if (inFlightUpdates.has(deliveryId)) return;
+  inFlightUpdates.add(deliveryId);
   clearAlerts();
   const originalText = btn ? btn.textContent : "";
   if (btn) {
@@ -407,19 +417,24 @@ async function handleStatusChange(deliveryId, newStatus, btn) {
     });
 
     const updated = res.delivery;
-    const index = allDeliveries.findIndex((d) => d.id === deliveryId);
-    if (index >= 0) {
-      allDeliveries[index].status = updated.status;
-      allDeliveries[index].delivered_at = updated.delivered_at;
-      allDeliveries[index].updated_at = updated.updated_at;
-    }
+    const updateEntry = (list) => {
+      const idx = list.findIndex((d) => d.id === deliveryId);
+      if (idx >= 0) {
+        list[idx].status = updated.status;
+        list[idx].delivered_at = updated.delivered_at;
+        list[idx].updated_at = updated.updated_at;
+        return list[idx];
+      }
+      return null;
+    };
+    const updatedItem = updateEntry(allDeliveries) || updateEntry(activeDeliveriesList);
+    updateEntry(activeDeliveriesList);
 
     showSuccess(`Delivery #${deliveryId} successfully updated to ${newStatus.replaceAll("_", " ")}.`);
-    renderUI();
+    await loadDeliveries(true);
 
-    // If details modal is open for this delivery, update it too
-    if (detailsModal && !detailsModal.hidden && modalTitle.textContent.includes(`#${deliveryId}`)) {
-      openDetails(allDeliveries[index]);
+    if (detailsModal && !detailsModal.hidden && modalTitle.textContent.includes(`#${deliveryId}`) && updatedItem) {
+      openDetails(updatedItem);
     }
   } catch (err) {
     showError(err.message || "Failed to update delivery status.");
@@ -427,19 +442,60 @@ async function handleStatusChange(deliveryId, newStatus, btn) {
       btn.disabled = false;
       btn.textContent = originalText;
     }
+  } finally {
+    inFlightUpdates.delete(deliveryId);
+  }
+}
+
+function getFocusableElements(container) {
+  if (!container) return [];
+  return Array.from(
+    container.querySelectorAll('button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])')
+  ).filter((el) => !el.hidden && el.offsetParent !== null);
+}
+
+function trapFocus(e, modal) {
+  if (e.key !== "Tab" || !modal || modal.hidden) return;
+  const focusable = getFocusableElements(modal);
+  if (focusable.length === 0) return;
+  const first = focusable[0];
+  const last = focusable[focusable.length - 1];
+  if (e.shiftKey && document.activeElement === first) {
+    e.preventDefault();
+    last.focus();
+  } else if (!e.shiftKey && document.activeElement === last) {
+    e.preventDefault();
+    first.focus();
+  }
+}
+
+function closeIssueModal() {
+  pendingIssueDeliveryId = null;
+  if (issueModal) issueModal.hidden = true;
+  if (lastFocusedElement && lastFocusedElement.isConnected) {
+    lastFocusedElement.focus();
   }
 }
 
 function promptIssue(deliveryId) {
   pendingIssueDeliveryId = deliveryId;
-  if (issueModal) issueModal.hidden = false;
+  lastFocusedElement = document.activeElement;
+  const delivery = activeDeliveriesList.find((d) => d.id === deliveryId) || allDeliveries.find((d) => d.id === deliveryId);
+  if (issueModalDescription) {
+    if (delivery && delivery.status === "picked_up") {
+      issueModalDescription.textContent = "Are you sure you want to mark this delivery as failed? Because the cylinder has already been picked up, reserved inventory will not be released back to stock until reconciled with the vendor. This action cannot be undone.";
+    } else {
+      issueModalDescription.textContent = "Are you sure you want to mark this delivery as failed? Because pickup has not occurred yet, reserved inventory will be released back to stock. This action cannot be undone.";
+    }
+  }
+  if (issueModal) {
+    issueModal.hidden = false;
+    if (issueCancel) issueCancel.focus();
+  }
 }
 
 if (issueCancel) {
-  issueCancel.addEventListener("click", () => {
-    pendingIssueDeliveryId = null;
-    if (issueModal) issueModal.hidden = true;
-  });
+  issueCancel.addEventListener("click", closeIssueModal);
 }
 
 if (issueConfirm) {
@@ -448,12 +504,15 @@ if (issueConfirm) {
     const targetId = pendingIssueDeliveryId;
     pendingIssueDeliveryId = null;
     if (issueModal) issueModal.hidden = true;
-    await handleStatusChange(targetId, "failed", null);
+    await handleStatusChange(targetId, "failed", issueConfirm);
   });
 }
 
 function openDetails(delivery) {
   if (!detailsModal) return;
+  if (detailsModal.hidden) {
+    lastFocusedElement = document.activeElement;
+  }
   modalTitle.textContent = `Delivery #${delivery.id} (Order #${delivery.order_id})`;
   modalPickup.textContent = delivery.pickup_address || "Vendor location";
   modalPickupMap.href = mapUrl(delivery.pickup_address);
@@ -528,35 +587,44 @@ function openDetails(delivery) {
   }
 
   detailsModal.hidden = false;
+  if (modalClose) modalClose.focus();
 }
 
 function closeDetails() {
   if (detailsModal) detailsModal.hidden = true;
+  if (lastFocusedElement && lastFocusedElement.isConnected) {
+    lastFocusedElement.focus();
+  }
 }
 
 if (modalClose) modalClose.addEventListener("click", closeDetails);
 
-// Close modal on click outside
 window.addEventListener("click", (e) => {
-  if (detailsModal && e.target === detailsModal) closeDetails();
   if (issueModal && e.target === issueModal) {
-    pendingIssueDeliveryId = null;
-    issueModal.hidden = true;
+    closeIssueModal();
+    return;
   }
+  if (detailsModal && e.target === detailsModal) closeDetails();
 });
 
-// Close modal on Escape key
 window.addEventListener("keydown", (e) => {
   if (e.key === "Escape") {
-    closeDetails();
-    if (issueModal) {
-      pendingIssueDeliveryId = null;
-      issueModal.hidden = true;
+    if (issueModal && !issueModal.hidden) {
+      closeIssueModal();
+      return;
+    }
+    if (detailsModal && !detailsModal.hidden) {
+      closeDetails();
+    }
+  } else if (e.key === "Tab") {
+    if (issueModal && !issueModal.hidden) {
+      trapFocus(e, issueModal);
+    } else if (detailsModal && !detailsModal.hidden) {
+      trapFocus(e, detailsModal);
     }
   }
 });
 
-// Filter tabs
 filterTabs.forEach((tab) => {
   tab.addEventListener("click", (e) => {
     filterTabs.forEach((t) => {
@@ -564,30 +632,31 @@ filterTabs.forEach((tab) => {
     });
     e.currentTarget.className = "filter-tab rounded-full bg-emerald-800 px-3.5 py-1.5 text-xs font-bold text-white";
     currentFilter = e.currentTarget.dataset.filter || "all";
-    renderUI();
+    loadDeliveries(true);
   });
 });
 
-// Search input
 if (searchInput) {
   searchInput.addEventListener("input", (e) => {
     currentSearch = e.target.value;
-    renderUI();
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(() => loadDeliveries(true), 250);
   });
 }
 
-// Refresh button
 if (refreshBtn) {
   refreshBtn.addEventListener("click", async () => {
     refreshBtn.disabled = true;
     refreshBtn.textContent = "Refreshing…";
-    await loadDeliveries();
-    refreshBtn.disabled = false;
-    refreshBtn.textContent = "Refresh";
+    try {
+      await loadDeliveries(true);
+    } finally {
+      refreshBtn.disabled = false;
+      refreshBtn.textContent = "Refresh";
+    }
   });
 }
 
-// Logout button
 if (logoutBtn) {
   logoutBtn.addEventListener("click", async (e) => {
     e.currentTarget.disabled = true;
@@ -602,26 +671,55 @@ if (logoutBtn) {
 
 let isDeliveriesLoading = false;
 
-async function loadDeliveries() {
+async function loadDeliveries(reset = true, btn = null) {
   if (isDeliveriesLoading) return;
   isDeliveriesLoading = true;
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = "Loading…";
+  }
   try {
-    const [activeData, recentData] = await Promise.all([
-      api("/api/rider/deliveries?status=active"),
-      api("/api/rider/deliveries?limit=100&offset=0"),
-    ]);
-    const activeItems = Array.isArray(activeData.deliveries) ? activeData.deliveries : [];
-    const recentItems = Array.isArray(recentData.deliveries) ? recentData.deliveries : [];
-    const mergedMap = new Map();
-    activeItems.forEach((d) => mergedMap.set(d.id, d));
-    recentItems.forEach((d) => {
-      if (!mergedMap.has(d.id)) mergedMap.set(d.id, d);
+    if (reset) {
+      currentOffset = 0;
+      allDeliveries = [];
+    }
+    const params = new URLSearchParams({
+      limit: String(pageSize),
+      offset: String(currentOffset),
     });
-    allDeliveries = Array.from(mergedMap.values());
-    allDeliveries.sort((a, b) => b.id - a.id);
+    if (currentFilter && currentFilter !== "all") {
+      params.set("status", currentFilter);
+    }
+    if (currentSearch.trim()) {
+      params.set("q", currentSearch.trim());
+    }
+    const requests = [api(`/api/rider/deliveries?${params.toString()}`)];
+    if (reset) {
+      requests.push(api("/api/rider/deliveries?status=active"));
+    }
+    const [listData, activeData] = await Promise.all(requests);
+    if (listData.stats) {
+      serverStats = listData.stats;
+    }
+    if (activeData && Array.isArray(activeData.deliveries)) {
+      activeDeliveriesList = activeData.deliveries;
+    }
+    const fetched = Array.isArray(listData.deliveries) ? listData.deliveries : [];
+    hasMore = Boolean(listData.has_more);
+    currentOffset += fetched.length;
+    if (reset) {
+      allDeliveries = fetched;
+    } else {
+      const existing = new Set(allDeliveries.map((d) => d.id));
+      allDeliveries = allDeliveries.concat(fetched.filter((d) => !existing.has(d.id)));
+    }
     renderUI();
   } catch (err) {
     showError(err.message || "Failed to load assigned deliveries.");
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = "Load More Deliveries";
+    }
   } finally {
     isDeliveriesLoading = false;
   }
@@ -640,12 +738,21 @@ async function init() {
     }
 
     if (riderStatusLine) {
-      const city = profileResult?.rider?.city || "Kenya";
-      const status = profileResult?.rider?.status || "approved";
-      riderStatusLine.textContent = `Approved Delivery Partner · ${city} · Status: ${status}`;
+      if (profileResult && profileResult.rider) {
+        const city = profileResult.rider.city || "Kenya";
+        const status = profileResult.rider.status || "unknown";
+        if (status === "approved") {
+          riderStatusLine.textContent = `Approved Delivery Partner · ${city}`;
+        } else {
+          riderStatusLine.textContent = `Verification Status: ${status} · ${city}`;
+          showError(`Your rider profile status is "${status}". Approved status is required to manage deliveries.`);
+        }
+      } else {
+        riderStatusLine.textContent = "Delivery Partner · Verification status unavailable";
+      }
     }
 
-    await loadDeliveries();
+    await loadDeliveries(true);
   } catch (err) {
     showError(err.message || "Unable to initialize rider dashboard.");
   }
