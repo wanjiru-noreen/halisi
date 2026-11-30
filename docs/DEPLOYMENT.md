@@ -308,3 +308,10 @@ If a deployed application release experiences unforeseen issues after routing tr
 2. Navigate to **Deploys**.
 3. Select the previous successful deployment and click **Rollback**.
 4. Render immediately redeploys the previous release without rebuilding.
+
+> **Important**: Application rollback and database rollback are separate operations. Rolling back application code in Render does **not** automatically revert database schema changes. Always verify schema compatibility or restore from a pre-migration backup into an isolated instance before cutting over.
+
+### Provisioning vs. Verification Status
+- **Declared in Blueprint (`render.yaml`)**: `halisi` web service, `halisi-postgres` database (`0.5c-1g`, `ipAllowList: []`), and `/var/data` persistent disk.
+- **Verified in Automated Tests**: YAML Blueprint structure, `sync: false` secret hygiene, `ping` error redaction, and migration idempotency (`go test ./...`).
+- **Pending Live Render Provisioning**: Syncing the Blueprint on Render, confirming live internal TLS `DATABASE_URL` connectivity via `make migrate-ping`, and executing a restore drill into an isolated database.
