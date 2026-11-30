@@ -353,6 +353,14 @@ func TestDeliveryManagementPostgres(t *testing.T) {
 			if w.Code != 200 {
 				t.Fatalf("edit address: %d %s", w.Code, w.Body.String())
 			}
+			w = request("customer", "POST", "/api/customer/addresses", `{"address_line":"Bad coords","city":"Nairobi","latitude":-1.2}`)
+			if w.Code != 422 {
+				t.Fatalf("incomplete coordinate pair: got %d want 422", w.Code)
+			}
+			w = request("customer", "POST", "/api/customer/addresses", `{"address_line":"Bad range","city":"Nairobi","latitude":95,"longitude":36.8}`)
+			if w.Code != 422 {
+				t.Fatalf("out of range latitude: got %d want 422", w.Code)
+			}
 
 			// Verify clearing coordinates explicitly via clear_coordinates: true
 			testClearAddr := id("INSERT INTO addresses(user_id,address_line,city,latitude,longitude) VALUES($1,'Temp clear','Nairobi',-1.2,36.8) RETURNING id", users["customer"])
@@ -409,6 +417,17 @@ func TestDeliveryManagementPostgres(t *testing.T) {
 				if err != nil || orderLon != lon {
 					t.Fatal("order longitude differs from delivery", err)
 				}
+				w = request("vendor", "POST", fmt.Sprintf("/api/vendor/deliveries/%d/assign", deliveryID), fmt.Sprintf(`{"rider_id":%d}`, users["rider"]))
+				if w.Code != 200 {
+					t.Fatalf("assign snapshot delivery: got %d", w.Code)
+				}
+				check("rider", "GET", fmt.Sprintf("/api/rider/deliveries/%d", deliveryID), 200)
+				w = request("vendor", "POST", fmt.Sprintf("/api/vendor/deliveries/%d/assign", deliveryID), fmt.Sprintf(`{"rider_id":%d}`, users["otherRider"]))
+				if w.Code != 200 {
+					t.Fatalf("reassign snapshot delivery: got %d", w.Code)
+				}
+				check("rider", "GET", fmt.Sprintf("/api/rider/deliveries/%d", deliveryID), 403)
+				check("otherRider", "GET", fmt.Sprintf("/api/rider/deliveries/%d", deliveryID), 200)
 			}
 
 			// Verify customer order tracking exposes delivery coordinates safely
