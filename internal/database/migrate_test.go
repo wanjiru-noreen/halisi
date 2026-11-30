@@ -100,9 +100,24 @@ func TestMigratorProductionTLSEnforced(t *testing.T) {
 	t.Run("preserves PGSSLMODE=verify-full when query parameter is unset", func(t *testing.T) {
 		t.Setenv("APP_ENV", "production")
 		t.Setenv("PGSSLMODE", "verify-full")
-		_, err := NewMigrator("postgres://user:secret@localhost:5432/db")
-		if err != nil && strings.Contains(err.Error(), "TLS is required in production") {
+		dsn, err := buildMigrationDSN("postgres://user:secret@localhost:5432/db")
+		if err != nil {
 			t.Fatalf("expected verify-full to satisfy TLS check, got: %v", err)
+		}
+		if !strings.Contains(dsn, "sslmode=verify-full") {
+			t.Fatalf("expected reconstructed DSN to preserve sslmode=verify-full, got %q", dsn)
+		}
+	})
+
+	t.Run("preserves PGSSLMODE=verify-ca when query parameter is unset", func(t *testing.T) {
+		t.Setenv("APP_ENV", "production")
+		t.Setenv("PGSSLMODE", "verify-ca")
+		dsn, err := buildMigrationDSN("postgres://user:secret@localhost:5432/db")
+		if err != nil {
+			t.Fatalf("expected verify-ca to satisfy TLS check, got: %v", err)
+		}
+		if !strings.Contains(dsn, "sslmode=verify-ca") {
+			t.Fatalf("expected reconstructed DSN to preserve sslmode=verify-ca, got %q", dsn)
 		}
 	})
 }
