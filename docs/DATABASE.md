@@ -47,13 +47,23 @@ before deploying code that needs the schema.
 
 ## Production PostgreSQL and backups
 
-The repository's `render.yaml` declares a managed PostgreSQL 17 database service (`halisi-postgres`) co-located with the web service in `region: oregon` on the `0.5c-1g` compute plan, with public internet access disabled via `ipAllowList: []` for private network isolation. Render automatically generates secure database credentials and injects the connection string into `DATABASE_URL` via the Blueprint property `fromDatabase: { name: halisi-postgres, property: connectionString }`.
+The repository's `render.yaml` **declares** a managed PostgreSQL 17 database service (`halisi-postgres`) co-located with the web service in `region: oregon` on the `0.5c-1g` compute plan, with public internet access disabled via `ipAllowList: []` for private network isolation. Render automatically generates database credentials and injects the internal connection string into `DATABASE_URL` via the Blueprint property `fromDatabase: { name: halisi-postgres, property: connectionString }`.
+
+> **Provisioning vs. Blueprint Declaration**: `render.yaml` declares the desired database resource; actual provisioning, TLS enforcement on the generated connection string, and live `make migrate-ping` verification occur when the Blueprint is synced on Render for the production release.
+
+### Capacity Assumptions (`0.5c-1g`)
+- **Initial Rollout**: Suitable for initial MVP customer, vendor, and rider traffic with `pgxpool` connection pooling (bounded max connections well below PostgreSQL's connection limit).
+- **Monitoring**: Track CPU, memory, active connections, and disk growth in the Render PostgreSQL dashboard, scaling up compute/storage before connection saturation or disk thresholds are reached.
 
 ### Automated backups and recovery
-Render manages continuous point-in-time recovery (PITR) and backups based on the workspace plan (a 3-day continuous PITR window for Hobby workspaces, and a 7-day continuous PITR window for Pro or higher workspaces; see [Render recovery docs](https://render.com/docs/postgresql-backups)). In the Render Dashboard under **PostgreSQL > Backups**, operators can:
+Render manages continuous point-in-time recovery (PITR) and backups based on the workspace plan (a 3-day continuous PITR window for Hobby workspaces, and a 7-day continuous PITR window for Pro or higher workspaces; see [Render recovery docs](https://render.com/docs/postgresql-backups)). On-call release operators are responsible for verifying backup checkpoints before destructive migrations and executing restoration drills into an isolated recovery database. In the Render Dashboard under **PostgreSQL > Backups**, operators can:
 1. View automated recovery checkpoints and their timestamps.
 2. Trigger an immediate manual logical export before schema migrations or major releases (Render retains downloadable manual exports for 7 days).
-3. Restore a checkpoint or export to a new PostgreSQL instance with a single click.
+3. Restore a checkpoint or export to an isolated PostgreSQL instance to validate data integrity before cutover.
+
+### Schema Compatibility & Recovery
+- Prefer additive, backward-compatible migrations so the currently running application remains compatible while `./bin/migrate up` executes.
+- Always take a manual backup before potentially destructive migrations; application code rollback in Render does **not** automatically revert database schema changes.
 
 ### Logical export and offsite backups
 For disaster recovery or offsite archive retention, export a logical dump over TLS:
