@@ -125,22 +125,29 @@ function tracking(status, delivery, order) {
     }
 
     const directionsLink = document.getElementById("view-directions-map");
+    const dropoffMapLink = document.getElementById("view-dropoff-map");
+    const destinationQuery = hasDropoffCoords ? `${dLat},${dLng}` : dropoffAddr.trim();
+    const originQuery = hasPickupCoords ? `${pLat},${pLng}` : pickupAddr.trim();
+
     if (directionsLink) {
-      if (hasPickupCoords && hasDropoffCoords) {
-        directionsLink.href = `https://www.google.com/maps/dir/?api=1&origin=${encodeURIComponent(pLat + "," + pLng)}&destination=${encodeURIComponent(dLat + "," + dLng)}`;
-      } else if (hasDropoffCoords) {
-        directionsLink.href = `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(dLat + "," + dLng)}`;
+      if (destinationQuery) {
+        const dirUrl = new URL("https://www.google.com/maps/dir/");
+        dirUrl.searchParams.set("api", "1");
+        if (originQuery) dirUrl.searchParams.set("origin", originQuery);
+        dirUrl.searchParams.set("destination", destinationQuery);
+        directionsLink.href = dirUrl.toString();
+        directionsLink.hidden = false;
       } else {
-        directionsLink.href = `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(dropoffAddr)}`;
+        directionsLink.hidden = true;
       }
     }
 
-    const dropoffMapLink = document.getElementById("view-dropoff-map");
     if (dropoffMapLink) {
-      if (hasDropoffCoords) {
-        dropoffMapLink.href = `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(dLat + "," + dLng)}`;
+      if (destinationQuery) {
+        dropoffMapLink.href = `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(destinationQuery)}`;
+        dropoffMapLink.hidden = false;
       } else {
-        dropoffMapLink.href = `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(dropoffAddr)}`;
+        dropoffMapLink.hidden = true;
       }
     }
 
