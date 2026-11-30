@@ -2,6 +2,9 @@ package handlers
 
 import (
 	"net/http"
+	"strconv"
+	"strings"
+	"unicode/utf8"
 
 	"github.com/wanjiru-noreen/halisi/internal/middleware"
 	"github.com/wanjiru-noreen/halisi/internal/services"
@@ -27,7 +30,8 @@ func (h *Resources) confirmOrder(_ http.ResponseWriter, r *http.Request, owner i
 }
 
 type assignDeliveryInput struct {
-	RiderID int64 `json:"rider_id"`
+	RiderID         int64  `json:"rider_id"`
+	ExpectedRiderID *int64 `json:"expected_rider_id"`
 }
 
 func (h *Resources) assignDelivery(w http.ResponseWriter, r *http.Request, vendorUserID int64) (any, error) {
@@ -39,7 +43,7 @@ func (h *Resources) assignDelivery(w http.ResponseWriter, r *http.Request, vendo
 	if !decodeJSON(w, r, &input) {
 		return nil, nil
 	}
-	delivery, err := services.NewDeliveryManagement(h.pool).Assign(r.Context(), id, vendorUserID, input.RiderID)
+	delivery, err := services.NewDeliveryManagement(h.pool).Assign(r.Context(), id, vendorUserID, input.RiderID, input.ExpectedRiderID)
 	if err != nil {
 		return nil, err
 	}
@@ -55,7 +59,7 @@ func (h *Resources) adminAssignDelivery(w http.ResponseWriter, r *http.Request, 
 	if !decodeJSON(w, r, &input) {
 		return nil, nil
 	}
-	delivery, err := services.NewDeliveryManagement(h.pool).AdminAssign(r.Context(), id, input.RiderID)
+	delivery, err := services.NewDeliveryManagement(h.pool).AdminAssign(r.Context(), id, input.RiderID, input.ExpectedRiderID)
 	if err != nil {
 		return nil, err
 	}
@@ -63,9 +67,39 @@ func (h *Resources) adminAssignDelivery(w http.ResponseWriter, r *http.Request, 
 }
 
 func (h *Resources) listApprovedRiders(_ http.ResponseWriter, r *http.Request, _ int64) (any, error) {
-	riders, err := services.NewDeliveryManagement(h.pool).ListApprovedRiders(r.Context())
+	query := r.URL.Query()
+	limit := int32(100)
+	if raw := query.Get("limit"); raw != "" {
+		l, err := strconv.Atoi(raw)
+		if err != nil || l <= 0 || l > 100 {
+			return nil, &resourceValidation{"Limit must be an integer between 1 and 100."}
+		}
+		limit = int32(l)
+	}
+	offset := int32(0)
+	if raw := query.Get("offset"); raw != "" {
+		o, err := strconv.Atoi(raw)
+		if err != nil || o < 0 {
+			return nil, &resourceValidation{"Offset must be a non-negative integer."}
+		}
+		offset = int32(o)
+	}
+	city := strings.TrimSpace(query.Get("city"))
+	if utf8.RuneCountInString(city) > 100 {
+		return nil, &resourceValidation{"City filter must be 100 characters or fewer."}
+	}
+	search := strings.TrimSpace(query.Get("q"))
+	if utf8.RuneCountInString(search) > 100 {
+		return nil, &resourceValidation{"Search query must be 100 characters or fewer."}
+	}
+	riders, hasMore, err := services.NewDeliveryManagement(h.pool).ListApprovedRiders(r.Context(), services.RiderFilter{
+		City:   city,
+		Query:  search,
+		Limit:  limit,
+		Offset: offset,
+	})
 	if err != nil {
 		return nil, err
 	}
-	return map[string]any{"riders": riders}, nil
+	return map[string]any{"riders": riders, "has_more": hasMore}, nil
 }
