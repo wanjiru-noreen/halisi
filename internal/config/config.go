@@ -61,9 +61,8 @@ func ValidateProduction() (ProductionSettings, error) {
 		}
 	}
 	docDir := os.Getenv("VENDOR_DOCUMENT_DIR")
-	cleanDocDir := filepath.ToSlash(filepath.Clean(docDir))
-	if docDir == "" || !(strings.HasPrefix(cleanDocDir, "/var/data/") || cleanDocDir == "/var/data") {
-		return ProductionSettings{}, fmt.Errorf("VENDOR_DOCUMENT_DIR must be located within persistent mount /var/data in production")
+	if err := validateVendorDocDir(docDir, "/var/data"); err != nil {
+		return ProductionSettings{}, err
 	}
 	ident, err := LoadIdentity("production")
 	if err != nil {
@@ -89,6 +88,28 @@ func ValidateProduction() (ProductionSettings, error) {
 		HasGoogleAuth: ident.GoogleClientID != "",
 		HasMPesa:      mpesa != nil,
 	}, nil
+}
+
+func validateVendorDocDir(docDir, requiredRoot string) error {
+	if docDir == "" {
+		return fmt.Errorf("VENDOR_DOCUMENT_DIR must be located within persistent mount %s in production", requiredRoot)
+	}
+	cleanDocDir := filepath.ToSlash(filepath.Clean(docDir))
+	cleanRoot := filepath.ToSlash(filepath.Clean(requiredRoot))
+	if !(strings.HasPrefix(cleanDocDir, cleanRoot+"/") || cleanDocDir == cleanRoot) {
+		return fmt.Errorf("VENDOR_DOCUMENT_DIR must be located within persistent mount %s in production", requiredRoot)
+	}
+	resolvedRoot := cleanRoot
+	if evalRoot, err := filepath.EvalSymlinks(requiredRoot); err == nil {
+		resolvedRoot = filepath.ToSlash(filepath.Clean(evalRoot))
+	}
+	if resolved, err := filepath.EvalSymlinks(docDir); err == nil {
+		cleanResolved := filepath.ToSlash(filepath.Clean(resolved))
+		if !(strings.HasPrefix(cleanResolved, resolvedRoot+"/") || cleanResolved == resolvedRoot) {
+			return fmt.Errorf("VENDOR_DOCUMENT_DIR must resolve within persistent mount %s in production", requiredRoot)
+		}
+	}
+	return nil
 }
 
 func isSecureSSLMode(mode string) bool {
