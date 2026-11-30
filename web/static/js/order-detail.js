@@ -59,9 +59,9 @@ function tracking(status, delivery) {
   } else if (delivery.status === "picked_up") {
     message.textContent = "Your cooking gas has been collected from the vendor and is on its way to you.";
   } else if (delivery.status === "assigned") {
-    message.textContent = "A verified rider partner has been assigned and is heading to collect your gas cylinder.";
+    message.textContent = "A verified delivery partner has been assigned to your order and is awaiting pickup from the vendor.";
   } else {
-    message.textContent = "Order confirmed. The vendor is preparing your cylinder for rider assignment.";
+    message.textContent = "Order confirmed. Waiting for a delivery partner to be assigned.";
   }
 
   const riderCard = document.getElementById("rider-card");
@@ -120,6 +120,7 @@ async function loadOrder() {
     setText("order-total", `${order.currency} ${order.total}`);
     body.items.forEach(addItem);
     tracking(order.status, body.delivery);
+    scheduleTrackingRefresh(order.status, body.delivery);
     currentPayment = body.payment;
     const paymentPanel = document.getElementById("payment-panel");
     const availabilityResponse = await fetch("/api/mpesa/availability", { cache: "no-store", headers: { Accept: "application/json" } });
@@ -170,7 +171,38 @@ document.getElementById("mpesa-pay").addEventListener("click", async () => {
       }
       throw new Error(body.error || "M-Pesa could not start the payment.");
     }
-    await loadOrder();
+    await let trackingRefreshTimer = null;
+
+function scheduleTrackingRefresh(orderStatus, delivery) {
+  if (trackingRefreshTimer) {
+    clearTimeout(trackingRefreshTimer);
+    trackingRefreshTimer = null;
+  }
+  const ds = delivery?.status ? String(delivery.status).toLowerCase() : "";
+  const os = String(orderStatus || "").toLowerCase();
+  const isTerminal = ["delivered", "failed", "cancelled"].includes(ds) || ["delivered", "failed", "cancelled"].includes(os);
+  if (!isTerminal) {
+    trackingRefreshTimer = setTimeout(() => {
+      loadOrder();
+    }, 30000);
+  }
+}
+
+const refreshTrackingBtn = document.getElementById("refresh-tracking");
+if (refreshTrackingBtn) {
+  refreshTrackingBtn.addEventListener("click", async () => {
+    refreshTrackingBtn.disabled = true;
+    refreshTrackingBtn.textContent = "Refreshing…";
+    try {
+      await loadOrder();
+    } finally {
+      refreshTrackingBtn.disabled = false;
+      refreshTrackingBtn.textContent = "Refresh status";
+    }
+  });
+}
+
+loadOrder();
   } catch (err) {
     error.textContent = err.message;
     error.hidden = false;
@@ -179,5 +211,36 @@ document.getElementById("mpesa-pay").addEventListener("click", async () => {
     button.textContent = "Send payment prompt";
   }
 });
+
+let trackingRefreshTimer = null;
+
+function scheduleTrackingRefresh(orderStatus, delivery) {
+  if (trackingRefreshTimer) {
+    clearTimeout(trackingRefreshTimer);
+    trackingRefreshTimer = null;
+  }
+  const ds = delivery?.status ? String(delivery.status).toLowerCase() : "";
+  const os = String(orderStatus || "").toLowerCase();
+  const isTerminal = ["delivered", "failed", "cancelled"].includes(ds) || ["delivered", "failed", "cancelled"].includes(os);
+  if (!isTerminal) {
+    trackingRefreshTimer = setTimeout(() => {
+      loadOrder();
+    }, 30000);
+  }
+}
+
+const refreshTrackingBtn = document.getElementById("refresh-tracking");
+if (refreshTrackingBtn) {
+  refreshTrackingBtn.addEventListener("click", async () => {
+    refreshTrackingBtn.disabled = true;
+    refreshTrackingBtn.textContent = "Refreshing…";
+    try {
+      await loadOrder();
+    } finally {
+      refreshTrackingBtn.disabled = false;
+      refreshTrackingBtn.textContent = "Refresh status";
+    }
+  });
+}
 
 loadOrder();
