@@ -196,6 +196,7 @@ func TestReadiness_BlueprintSpecification(t *testing.T) {
 
 	lines := strings.Split(strings.ReplaceAll(string(content), "\r\n", "\n"), "\n")
 	var section, svcName, dbName, subSection, envKey string
+	var foundDB, foundSvc bool
 	svcFields := map[string]string{}
 	diskFields := map[string]string{}
 	dbFields := map[string]string{}
@@ -217,6 +218,9 @@ func TestReadiness_BlueprintSpecification(t *testing.T) {
 			if indent == 2 && strings.HasPrefix(trimmed, "- ") {
 				if k, v, ok := strings.Cut(strings.TrimPrefix(trimmed, "- "), ":"); ok && strings.TrimSpace(k) == "name" {
 					dbName = strings.Trim(strings.TrimSpace(v), `"'`)
+					if dbName == "halisi-postgres" {
+						foundDB = true
+					}
 				}
 			} else if dbName == "halisi-postgres" {
 				if k, v, ok := strings.Cut(trimmed, ":"); ok {
@@ -241,6 +245,9 @@ func TestReadiness_BlueprintSpecification(t *testing.T) {
 						val := strings.Trim(strings.TrimSpace(v), `"'`)
 						if key == "name" {
 							svcName = val
+							if svcName == "halisi" {
+								foundSvc = true
+							}
 						}
 						svcFields[key] = val
 					}
@@ -262,11 +269,11 @@ func TestReadiness_BlueprintSpecification(t *testing.T) {
 		}
 	}
 
-	if dbName != "halisi-postgres" || dbFields["postgresMajorVersion"] != "17" || dbFields["ipAllowList"] != "[]" {
-		t.Fatalf("unexpected halisi-postgres blueprint config: name=%q fields=%v", dbName, dbFields)
+	if !foundDB || dbFields["postgresMajorVersion"] != "17" || dbFields["ipAllowList"] != "[]" {
+		t.Fatalf("unexpected halisi-postgres blueprint config: found=%v fields=%v", foundDB, dbFields)
 	}
-	if svcName != "halisi" || svcFields["type"] != "web" || svcFields["runtime"] != "go" || svcFields["plan"] != "starter" || svcFields["branch"] != "main" || svcFields["healthCheckPath"] != "/health" || svcFields["preDeployCommand"] != "./bin/migrate up" || svcFields["startCommand"] != "./bin/server" {
-		t.Fatalf("unexpected halisi service blueprint config: %v", svcFields)
+	if !foundSvc || svcFields["type"] != "web" || svcFields["runtime"] != "go" || svcFields["plan"] != "starter" || svcFields["branch"] != "main" || svcFields["healthCheckPath"] != "/health" || svcFields["preDeployCommand"] != "./bin/migrate up" || svcFields["startCommand"] != "./bin/server" {
+		t.Fatalf("unexpected halisi service blueprint config: found=%v fields=%v", foundSvc, svcFields)
 	}
 	if !strings.Contains(svcFields["buildCommand"], "go build -o bin/server ./cmd/server") || !strings.Contains(svcFields["buildCommand"], "go build -o bin/migrate ./cmd/migrate") {
 		t.Fatalf("unexpected buildCommand: %q", svcFields["buildCommand"])
