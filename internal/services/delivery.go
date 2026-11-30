@@ -11,10 +11,18 @@ import (
 )
 
 var (
-	ErrDeliveryNotFound      = errors.New("delivery not found or access is not permitted")
-	ErrRiderNotApproved      = errors.New("selected rider is not an approved delivery partner")
-	ErrDeliveryNotAssignable = errors.New("cannot assign or reassign an active or completed delivery")
+	ErrDeliveryNotFound           = errors.New("delivery not found or access is not permitted")
+	ErrRiderNotApproved           = errors.New("selected rider is not an approved delivery partner")
+	ErrDeliveryNotAssignable      = errors.New("cannot assign or reassign an active or completed delivery")
+	ErrDeliveryAssignmentConflict = errors.New("delivery assignment was modified by another user; refresh and try again")
 )
+
+type RiderFilter struct {
+	City   string
+	Query  string
+	Limit  int32
+	Offset int32
+}
 
 // DeliveryManagement exposes ownership-scoped operations. Confirmation and automatic
 // delivery creation commit in the same PostgreSQL statement/transaction.
@@ -32,9 +40,16 @@ func (s *DeliveryManagement) Get(ctx context.Context, id int64, user User) (dbsq
 	return s.queries.DeliveryForUser(ctx, dbsqlc.DeliveryForUserParams{ID: id, UserID: user.ID, Role: user.Role})
 }
 
-func (s *DeliveryManagement) Assign(ctx context.Context, deliveryID, vendorUserID, riderID int64) (dbsqlc.Delivery, error) {
+func (s *DeliveryManagement) Assign(ctx context.Context, deliveryID, vendorUserID, riderID int64, expectedRiderID ...*int64) (dbsqlc.Delivery, error) {
 	if riderID <= 0 {
 		return dbsqlc.Delivery{}, &ValidationError{Message: "Provide a valid rider ID."}
+	}
+	var expected pgtype.Int8
+	if len(expectedRiderID) > 0 && expectedRiderID[0] != nil {
+		if *expectedRiderID[0] < 0 {
+			return dbsqlc.Delivery{}, &ValidationError{Message: "Expected rider ID must be zero or positive."}
+		}
+		expected = pgtype.Int8{Int64: *expectedRiderID[0], Valid: true}
 	}
 	approved, err := s.queries.RiderIsApproved(ctx, riderID)
 	if err != nil {
@@ -45,12 +60,17 @@ func (s *DeliveryManagement) Assign(ctx context.Context, deliveryID, vendorUserI
 	}
 
 	delivery, err := s.queries.AssignOwnedDelivery(ctx, dbsqlc.AssignOwnedDeliveryParams{
-		ID:           deliveryID,
-		RiderID:      pgtype.Int8{Int64: riderID, Valid: true},
-		VendorUserID: vendorUserID,
+		ID:              deliveryID,
+		RiderID:         pgtype.Int8{Int64: riderID, Valid: true},
+		VendorUserID:    vendorUserID,
+		ExpectedRiderID: expected,
 	})
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
+			stillApproved, checkErr := s.queries.RiderIsApproved(ctx, riderID)
+			if checkErr == nil && !stillApproved {
+				return dbsqlc.Delivery{}, ErrRiderNotApproved
+			}
 			d, getErr := s.queries.DeliveryForUser(ctx, dbsqlc.DeliveryForUserParams{
 				ID:     deliveryID,
 				UserID: vendorUserID,
@@ -62,16 +82,23 @@ func (s *DeliveryManagement) Assign(ctx context.Context, deliveryID, vendorUserI
 			if d.Status != "pending" && d.Status != "assigned" {
 				return dbsqlc.Delivery{}, ErrDeliveryNotAssignable
 			}
-			return dbsqlc.Delivery{}, ErrDeliveryNotFound
+			return dbsqlc.Delivery{}, ErrDeliveryAssignmentConflict
 		}
 		return dbsqlc.Delivery{}, err
 	}
 	return delivery, nil
 }
 
-func (s *DeliveryManagement) AdminAssign(ctx context.Context, deliveryID, riderID int64) (dbsqlc.Delivery, error) {
+func (s *DeliveryManagement) AdminAssign(ctx context.Context, deliveryID, riderID int64, expectedRiderID ...*int64) (dbsqlc.Delivery, error) {
 	if riderID <= 0 {
 		return dbsqlc.Delivery{}, &ValidationError{Message: "Provide a valid rider ID."}
+	}
+	var expected pgtype.Int8
+	if len(expectedRiderID) > 0 && expectedRiderID[0] != nil {
+		if *expectedRiderID[0] < 0 {
+			return dbsqlc.Delivery{}, &ValidationError{Message: "Expected rider ID must be zero or positive."}
+		}
+		expected = pgtype.Int8{Int64: *expectedRiderID[0], Valid: true}
 	}
 	approved, err := s.queries.RiderIsApproved(ctx, riderID)
 	if err != nil {
@@ -82,11 +109,16 @@ func (s *DeliveryManagement) AdminAssign(ctx context.Context, deliveryID, riderI
 	}
 
 	delivery, err := s.queries.AdminAssignDelivery(ctx, dbsqlc.AdminAssignDeliveryParams{
-		ID:      deliveryID,
-		RiderID: pgtype.Int8{Int64: riderID, Valid: true},
+		ID:              deliveryID,
+		RiderID:         pgtype.Int8{Int64: riderID, Valid: true},
+		ExpectedRiderID: expected,
 	})
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
+			stillApproved, checkErr := s.queries.RiderIsApproved(ctx, riderID)
+			if checkErr == nil && !stillApproved {
+				return dbsqlc.Delivery{}, ErrRiderNotApproved
+			}
 			d, getErr := s.queries.DeliveryForUser(ctx, dbsqlc.DeliveryForUserParams{
 				ID:     deliveryID,
 				Role:   "admin",
@@ -98,15 +130,44 @@ func (s *DeliveryManagement) AdminAssign(ctx context.Context, deliveryID, riderI
 			if d.Status != "pending" && d.Status != "assigned" {
 				return dbsqlc.Delivery{}, ErrDeliveryNotAssignable
 			}
-			return dbsqlc.Delivery{}, ErrDeliveryNotFound
+			return dbsqlc.Delivery{}, ErrDeliveryAssignmentConflict
 		}
 		return dbsqlc.Delivery{}, err
 	}
 	return delivery, nil
 }
 
-func (s *DeliveryManagement) ListApprovedRiders(ctx context.Context) ([]dbsqlc.ListApprovedRidersRow, error) {
-	return s.queries.ListApprovedRiders(ctx)
+func (s *DeliveryManagement) ListApprovedRiders(ctx context.Context, filter RiderFilter) ([]dbsqlc.ListApprovedRidersRow, bool, error) {
+	limit := filter.Limit
+	if limit <= 0 || limit > 100 {
+		limit = 100
+	}
+	offset := filter.Offset
+	if offset < 0 {
+		offset = 0
+	}
+	var cityFilter pgtype.Text
+	if filter.City != "" {
+		cityFilter = pgtype.Text{String: filter.City, Valid: true}
+	}
+	var searchFilter pgtype.Text
+	if filter.Query != "" {
+		searchFilter = pgtype.Text{String: filter.Query, Valid: true}
+	}
+	rows, err := s.queries.ListApprovedRiders(ctx, dbsqlc.ListApprovedRidersParams{
+		City:        cityFilter,
+		SearchQuery: searchFilter,
+		PageLimit:   limit + 1,
+		PageOffset:  offset,
+	})
+	if err != nil {
+		return nil, false, err
+	}
+	hasMore := len(rows) > int(limit)
+	if hasMore {
+		rows = rows[:limit]
+	}
+	return rows, hasMore, nil
 }
 
 func (s *DeliveryManagement) DeliveryWithRider(ctx context.Context, deliveryID int64) (dbsqlc.DeliveryWithRiderRow, error) {
