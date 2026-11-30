@@ -23,6 +23,11 @@ WHERE d.id = sqlc.arg(id)
   AND d.vendor_id = v.id
   AND v.user_id = sqlc.arg(vendor_user_id)
   AND d.status IN ('pending', 'assigned')
+  AND (
+      sqlc.narg(expected_rider_id)::bigint IS NULL
+      OR (sqlc.narg(expected_rider_id)::bigint = 0 AND d.rider_id IS NULL)
+      OR d.rider_id = sqlc.narg(expected_rider_id)::bigint
+  )
   AND EXISTS (
       SELECT 1 FROM users u
       JOIN rider_profiles rp ON rp.user_id = u.id
@@ -36,6 +41,11 @@ SET rider_id = sqlc.arg(rider_id),
     status = 'assigned'
 WHERE d.id = sqlc.arg(id)
   AND d.status IN ('pending', 'assigned')
+  AND (
+      sqlc.narg(expected_rider_id)::bigint IS NULL
+      OR (sqlc.narg(expected_rider_id)::bigint = 0 AND d.rider_id IS NULL)
+      OR d.rider_id = sqlc.narg(expected_rider_id)::bigint
+  )
   AND EXISTS (
       SELECT 1 FROM users u
       JOIN rider_profiles rp ON rp.user_id = u.id
@@ -44,12 +54,28 @@ WHERE d.id = sqlc.arg(id)
 RETURNING d.*;
 
 -- name: ListApprovedRiders :many
-SELECT u.id AS user_id, rp.full_name, rp.phone, rp.city, rp.status, rp.created_at
+SELECT
+  u.id AS user_id,
+  rp.full_name,
+  rp.phone,
+  rp.city,
+  rp.status,
+  rp.created_at,
+  COUNT(d.id) FILTER (WHERE d.status IN ('assigned', 'picked_up'))::bigint AS active_deliveries_count
 FROM users u
 JOIN rider_profiles rp ON rp.user_id = u.id
-WHERE u.role = 'rider' AND rp.status = 'approved'
-ORDER BY rp.full_name ASC
-LIMIT 100;
+LEFT JOIN deliveries d ON d.rider_id = u.id AND d.status IN ('assigned', 'picked_up')
+WHERE u.role = 'rider'
+  AND rp.status = 'approved'
+  AND (sqlc.narg(city)::text IS NULL OR LOWER(rp.city) = LOWER(sqlc.narg(city)::text))
+  AND (
+    sqlc.narg(search_query)::text IS NULL
+    OR rp.full_name ILIKE '%' || sqlc.narg(search_query)::text || '%'
+    OR rp.city ILIKE '%' || sqlc.narg(search_query)::text || '%'
+  )
+GROUP BY u.id, rp.full_name, rp.phone, rp.city, rp.status, rp.created_at
+ORDER BY rp.full_name ASC, u.id ASC
+LIMIT sqlc.arg(page_limit)::int OFFSET sqlc.arg(page_offset)::int;
 
 -- name: DeliveryWithRider :one
 SELECT d.*, rp.full_name AS rider_name, rp.phone AS rider_phone
