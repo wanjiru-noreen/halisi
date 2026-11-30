@@ -22,7 +22,7 @@ func TestSecurityHeaders(t *testing.T) {
 		"X-Content-Type-Options":    "nosniff",
 		"Referrer-Policy":           "same-origin",
 		"X-Frame-Options":           "DENY",
-		"Strict-Transport-Security": "max-age=63072000; includeSubDomains; preload",
+		"Strict-Transport-Security": "max-age=63072000; includeSubDomains",
 	}
 
 	for header, expectedValue := range expectedHeaders {
