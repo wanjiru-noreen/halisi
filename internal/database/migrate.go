@@ -16,31 +16,28 @@ import (
 //go:embed migrations/*.sql
 var migrationFiles embed.FS
 
-// NewMigrator uses embedded, version-controlled SQL and the configured database.
-// The caller must Close the migrator when finished.
-func NewMigrator(databaseURL string) (*migrate.Migrate, error) {
+func buildMigrationDSN(databaseURL string) (string, error) {
 	u, err := url.Parse(databaseURL)
 	if err != nil || (u.Scheme != "postgres" && u.Scheme != "postgresql") || u.Hostname() == "" {
-		return nil, errors.New("migrations: DATABASE_URL must be a PostgreSQL URL with a host")
+		return "", errors.New("migrations: DATABASE_URL must be a PostgreSQL URL with a host")
 	}
 	if strings.TrimSpace(os.Getenv("APP_ENV")) == "production" {
 		pgCfg, err := pgconn.ParseConfig(databaseURL)
 		if err != nil {
-			return nil, errors.New("migrations: DATABASE_URL must be a valid PostgreSQL URL")
+			return "", errors.New("migrations: DATABASE_URL must be a valid PostgreSQL URL")
 		}
 		if pgCfg.TLSConfig == nil {
-			return nil, errors.New("migrations: TLS is required in production (sslmode=require)")
+			return "", errors.New("migrations: TLS is required in production (sslmode=require)")
 		}
 		for _, fb := range pgCfg.Fallbacks {
 			if fb.TLSConfig == nil {
-				return nil, errors.New("migrations: TLS is required in production (sslmode=require)")
+				return "", errors.New("migrations: TLS is required in production (sslmode=require)")
 			}
 		}
 	}
 	u.Scheme = "pgx5"
 	query := u.Query()
 	if strings.TrimSpace(os.Getenv("APP_ENV")) == "production" {
-		// Preserve effective TLS mode from environment when not explicit in the URL query.
 		if !query.Has("sslmode") {
 			envMode := strings.ToLower(strings.TrimSpace(os.Getenv("PGSSLMODE")))
 			switch envMode {
@@ -55,11 +52,21 @@ func NewMigrator(databaseURL string) (*migrate.Migrate, error) {
 		query.Set("connect_timeout", "5")
 	}
 	u.RawQuery = query.Encode()
+	return u.String(), nil
+}
+
+// NewMigrator uses embedded, version-controlled SQL and the configured database.
+// The caller must Close the migrator when finished.
+func NewMigrator(databaseURL string) (*migrate.Migrate, error) {
+	dsn, err := buildMigrationDSN(databaseURL)
+	if err != nil {
+		return nil, err
+	}
 	source, err := iofs.New(migrationFiles, "migrations")
 	if err != nil {
 		return nil, errors.New("migrations: could not open embedded SQL")
 	}
-	m, err := migrate.NewWithSourceInstance("iofs", source, u.String())
+	m, err := migrate.NewWithSourceInstance("iofs", source, dsn)
 	if err != nil {
 		_ = source.Close()
 		return nil, errors.New("migrations: cannot initialize; check PostgreSQL availability, DATABASE_URL and schema permissions")
