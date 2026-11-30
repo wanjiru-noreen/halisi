@@ -129,31 +129,7 @@ func (h *Resources) Routes(mux *http.ServeMux) {
 		v, e := h.queries.VendorOrder(r.Context(), dbsqlc.VendorOrderParams{ID: id, UserID: owner})
 		return map[string]any{"order": v}, e
 	})
-	mount("GET /api/rider/deliveries", models.RiderAssignments, func(w http.ResponseWriter, r *http.Request, id int64) (any, error) {
-		riderID := pgtype.Int8{Int64: id, Valid: true}
-		if r.URL.Query().Get("status") == "active" {
-			v, e := h.queries.ActiveAssignedDeliveries(r.Context(), riderID)
-			return map[string]any{"deliveries": v}, e
-		}
-		limit := int32(100)
-		if raw := r.URL.Query().Get("limit"); raw != "" {
-			if l, err := strconv.Atoi(raw); err == nil && l > 0 && l <= 100 {
-				limit = int32(l)
-			}
-		}
-		offset := int32(0)
-		if raw := r.URL.Query().Get("offset"); raw != "" {
-			if o, err := strconv.Atoi(raw); err == nil && o >= 0 {
-				offset = int32(o)
-			}
-		}
-		v, e := h.queries.AssignedDeliveries(r.Context(), dbsqlc.AssignedDeliveriesParams{
-			RiderID: riderID,
-			Limit:   limit,
-			Offset:  offset,
-		})
-		return map[string]any{"deliveries": v}, e
-	})
+	mount("GET /api/rider/deliveries", models.RiderAssignments, h.listRiderDeliveries)
 	mount("GET /api/rider/deliveries/{id}", models.RiderAssignments, h.getDelivery)
 	mount("PATCH /api/rider/deliveries/{id}", models.RiderAssignments, h.updateDelivery)
 	mount("GET /api/admin/users", models.Administration, func(w http.ResponseWriter, r *http.Request, _ int64) (any, error) {
@@ -710,6 +686,78 @@ func (h *Resources) deleteProduct(w http.ResponseWriter, r *http.Request, owner 
 	w.WriteHeader(204)
 	return nil, nil
 }
+
+func (h *Resources) listRiderDeliveries(_ http.ResponseWriter, r *http.Request, id int64) (any, error) {
+	query := r.URL.Query()
+	limit := int32(100)
+	hasLimit := false
+	if raw := query.Get("limit"); raw != "" {
+		l, err := strconv.Atoi(raw)
+		if err != nil || l <= 0 || l > 100 {
+			return nil, &resourceValidation{"Limit must be an integer between 1 and 100."}
+		}
+		limit = int32(l)
+		hasLimit = true
+	}
+	offset := int32(0)
+	hasOffset := false
+	if raw := query.Get("offset"); raw != "" {
+		o, err := strconv.Atoi(raw)
+		if err != nil || o < 0 {
+			return nil, &resourceValidation{"Offset must be a non-negative integer."}
+		}
+		offset = int32(o)
+		hasOffset = true
+	}
+	status := strings.TrimSpace(query.Get("status"))
+	switch status {
+	case "", "all":
+		status = ""
+	case "active", "assigned", "picked_up", "delivered", "failed", "cancelled":
+	default:
+		return nil, &resourceValidation{"Unsupported delivery status filter."}
+	}
+	search := strings.TrimSpace(query.Get("q"))
+	if utf8.RuneCountInString(search) > 100 {
+		return nil, &resourceValidation{"Search query must be 100 characters or fewer."}
+	}
+	riderID := pgtype.Int8{Int64: id, Valid: true}
+	stats, err := h.queries.RiderDeliveryStats(r.Context(), riderID)
+	if err != nil {
+		return nil, err
+	}
+	if status == "active" && !hasLimit && !hasOffset && search == "" {
+		v, err := h.queries.ActiveAssignedDeliveries(r.Context(), riderID)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"deliveries": v, "stats": stats, "has_more": false}, nil
+	}
+	var statusFilter pgtype.Text
+	if status != "" {
+		statusFilter = pgtype.Text{String: status, Valid: true}
+	}
+	var searchQuery pgtype.Text
+	if search != "" {
+		searchQuery = pgtype.Text{String: search, Valid: true}
+	}
+	v, err := h.queries.AssignedDeliveries(r.Context(), dbsqlc.AssignedDeliveriesParams{
+		RiderID:      riderID,
+		Limit:        limit + 1,
+		Offset:       offset,
+		StatusFilter: statusFilter,
+		SearchQuery:  searchQuery,
+	})
+	if err != nil {
+		return nil, err
+	}
+	hasMore := len(v) > int(limit)
+	if hasMore {
+		v = v[:limit]
+	}
+	return map[string]any{"deliveries": v, "stats": stats, "has_more": hasMore}, nil
+}
+
 func (h *Resources) updateDelivery(w http.ResponseWriter, r *http.Request, owner int64) (any, error) {
 	id, err := resourceID(r)
 	if err != nil {
@@ -741,7 +789,7 @@ func (h *Resources) updateDelivery(w http.ResponseWriter, r *http.Request, owner
 	if err != nil {
 		return nil, err
 	}
-	if input.Status == "failed" {
+	if input.Status == "failed" && currentStatus == "assigned" {
 		var itemCount int64
 		if err := tx.QueryRow(r.Context(), `SELECT count(*) FROM order_items WHERE order_id=$1`, delivery.OrderID).Scan(&itemCount); err != nil {
 			return nil, err
