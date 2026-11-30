@@ -40,4 +40,15 @@ func TestDeliveryAssignmentValidation(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected validation error for admin rider_id <= 0")
 	}
+
+	neg := int64(-1)
+	_, err = mgr.Assign(ctx, 1, 1, 5, &neg)
+	if err == nil {
+		t.Fatal("expected validation error for negative expected_rider_id")
+	}
+
+	_, err = mgr.AdminAssign(ctx, 1, 5, &neg)
+	if err == nil {
+		t.Fatal("expected validation error for negative admin expected_rider_id")
+	}
 }
