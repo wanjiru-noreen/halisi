@@ -224,14 +224,23 @@ func TestDeliveryManagementPostgres(t *testing.T) {
 	check("customer", "GET", "/api/vendor/riders", 403)
 	w = check("vendor", "GET", "/api/vendor/riders", 200)
 	var riderListResp struct {
-		Riders []dbsqlc.ListApprovedRidersRow `json:"riders"`
+		Riders  []dbsqlc.ListApprovedRidersRow `json:"riders"`
+		HasMore bool                           `json:"has_more"`
 	}
 	if err := json.Unmarshal(w.Body.Bytes(), &riderListResp); err != nil {
 		t.Fatal(err)
 	}
-	if len(riderListResp.Riders) != 2 {
-		t.Fatalf("expected 2 approved riders, got %d", len(riderListResp.Riders))
+	if len(riderListResp.Riders) != 2 || riderListResp.HasMore {
+		t.Fatalf("expected 2 approved riders with has_more=false, got %d (has_more=%v)", len(riderListResp.Riders), riderListResp.HasMore)
 	}
+	w = check("vendor", "GET", "/api/vendor/riders?limit=1&offset=0&city=Nairobi", 200)
+	if err := json.Unmarshal(w.Body.Bytes(), &riderListResp); err != nil {
+		t.Fatal(err)
+	}
+	if len(riderListResp.Riders) != 1 || !riderListResp.HasMore {
+		t.Fatalf("expected 1 rider with has_more=true, got %d (has_more=%v)", len(riderListResp.Riders), riderListResp.HasMore)
+	}
+	check("vendor", "GET", "/api/vendor/riders?limit=0", 422)
 	check("admin", "GET", "/api/admin/riders", 200)
 
 	// Test delivery assignment endpoints
@@ -240,6 +249,23 @@ func TestDeliveryManagementPostgres(t *testing.T) {
 
 	check("", "POST", assignPath, 401)
 	check("customer", "POST", assignPath, 403)
+	check("other", "GET", fmt.Sprintf("/api/customer/orders/%d", order), 403)
+
+	w = check("customer", "GET", fmt.Sprintf("/api/customer/orders/%d", order), 200)
+	var unassignedTracking struct {
+		Delivery *struct {
+			Status     string  `json:"status"`
+			RiderName  *string `json:"rider_name"`
+			RiderPhone *string `json:"rider_phone"`
+		} `json:"delivery"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &unassignedTracking); err != nil {
+		t.Fatal(err)
+	}
+	if unassignedTracking.Delivery == nil || unassignedTracking.Delivery.RiderName != nil || unassignedTracking.Delivery.RiderPhone != nil {
+		t.Fatalf("expected nil rider details when unassigned: %+v", unassignedTracking.Delivery)
+	}
+
 	w = request("otherVendor", "POST", assignPath, fmt.Sprintf(`{"rider_id":%d}`, users["rider"]))
 	if w.Code != 403 {
 		t.Fatalf("other vendor assign: got %d want 403", w.Code)
@@ -250,12 +276,24 @@ func TestDeliveryManagementPostgres(t *testing.T) {
 		t.Fatalf("zero rider id: got %d want 422", w.Code)
 	}
 
+	w = request("vendor", "POST", assignPath, `{"rider_id":999999}`)
+	if w.Code != 422 {
+		t.Fatalf("nonexistent rider id: got %d want 422", w.Code)
+	}
+
 	w = request("vendor", "POST", assignPath, fmt.Sprintf(`{"rider_id":%d}`, users["pendingRider"]))
 	if w.Code != 422 {
 		t.Fatalf("pending rider assign: got %d want 422", w.Code)
 	}
 
-	w = request("vendor", "POST", assignPath, fmt.Sprintf(`{"rider_id":%d}`, users["rider"]))
+	exec("UPDATE rider_profiles SET status='suspended' WHERE user_id=$1", users["otherRider"])
+	w = request("vendor", "POST", assignPath, fmt.Sprintf(`{"rider_id":%d}`, users["otherRider"]))
+	if w.Code != 422 {
+		t.Fatalf("suspended rider assign: got %d want 422", w.Code)
+	}
+	exec("UPDATE rider_profiles SET status='approved' WHERE user_id=$1", users["otherRider"])
+
+	w = request("vendor", "POST", assignPath, fmt.Sprintf(`{"rider_id":%d,"expected_rider_id":0}`, users["rider"]))
 	if w.Code != 200 {
 		t.Fatalf("vendor assign: got %d want 200: %s", w.Code, w.Body.String())
 	}
@@ -269,16 +307,27 @@ func TestDeliveryManagementPostgres(t *testing.T) {
 		t.Fatalf("invalid assigned delivery response: %+v", assignResp.Delivery)
 	}
 
+	w = request("vendor", "POST", assignPath, fmt.Sprintf(`{"rider_id":%d,"expected_rider_id":0}`, users["otherRider"]))
+	if w.Code != 409 {
+		t.Fatalf("stale expected_rider_id assign: got %d want 409: %s", w.Code, w.Body.String())
+	}
+
 	// Admin can reassign to other approved rider
-	w = request("admin", "POST", adminAssignPath, fmt.Sprintf(`{"rider_id":%d}`, users["otherRider"]))
+	w = request("admin", "POST", adminAssignPath, fmt.Sprintf(`{"rider_id":%d,"expected_rider_id":%d}`, users["otherRider"], users["rider"]))
 	if w.Code != 200 {
 		t.Fatalf("admin assign: got %d want 200: %s", w.Code, w.Body.String())
 	}
+	check("rider", "GET", fmt.Sprintf("/api/rider/deliveries/%d", delivery.ID), 403)
+	check("otherRider", "GET", fmt.Sprintf("/api/rider/deliveries/%d", delivery.ID), 200)
 
-	// Reassign back to users["rider"]
+	// Reassign back to users["rider"] and test idempotent reassignment to same rider
 	w = request("vendor", "POST", assignPath, fmt.Sprintf(`{"rider_id":%d}`, users["rider"]))
 	if w.Code != 200 {
 		t.Fatalf("vendor reassign: got %d want 200: %s", w.Code, w.Body.String())
+	}
+	w = request("vendor", "POST", assignPath, fmt.Sprintf(`{"rider_id":%d}`, users["rider"]))
+	if w.Code != 200 {
+		t.Fatalf("reassign same rider: got %d want 200: %s", w.Code, w.Body.String())
 	}
 
 	// Customer tracking endpoint: GET /api/customer/orders/{order} returns rider details
@@ -319,12 +368,31 @@ func TestDeliveryManagementPostgres(t *testing.T) {
 	reject("UPDATE deliveries SET status='cancelled' WHERE id=$1", delivery.ID)
 	exec("UPDATE deliveries SET status='delivered',delivered_at=NOW() WHERE id=$1", delivery.ID)
 	reject("UPDATE deliveries SET status='assigned',delivered_at=NULL WHERE id=$1", delivery.ID)
+	w = check("customer", "GET", fmt.Sprintf("/api/customer/orders/%d", order), 200)
+	if err := json.Unmarshal(w.Body.Bytes(), &orderTrackingResp); err != nil {
+		t.Fatal(err)
+	}
+	if orderTrackingResp.Delivery == nil || orderTrackingResp.Delivery.RiderPhone != nil {
+		t.Fatalf("expected rider_phone redacted after delivery completion: %+v", orderTrackingResp.Delivery)
+	}
 	for _, terminal := range []string{"cancelled", "failed"} {
 		terminalOrder := id("INSERT INTO orders(customer_id,vendor_id,address_id,status,total,delivery_address) VALUES($1,$2,$3,'confirmed',1000,'Street') RETURNING id", users["customer"], vendor, address)
 		if terminal == "failed" {
 			exec("UPDATE deliveries SET status='assigned',rider_id=$2 WHERE order_id=$1", terminalOrder, users["rider"])
 		}
 		exec("UPDATE deliveries SET status=$2 WHERE order_id=$1", terminalOrder, terminal)
+		terminalDeliveryID := id("SELECT id FROM deliveries WHERE order_id=$1", terminalOrder)
+		w = request("vendor", "POST", fmt.Sprintf("/api/vendor/deliveries/%d/assign", terminalDeliveryID), fmt.Sprintf(`{"rider_id":%d}`, users["rider"]))
+		if w.Code != 422 {
+			t.Fatalf("assign %s delivery: got %d want 422", terminal, w.Code)
+		}
+		w = check("customer", "GET", fmt.Sprintf("/api/customer/orders/%d", terminalOrder), 200)
+		if err := json.Unmarshal(w.Body.Bytes(), &orderTrackingResp); err != nil {
+			t.Fatal(err)
+		}
+		if orderTrackingResp.Delivery == nil || orderTrackingResp.Delivery.RiderPhone != nil {
+			t.Fatalf("expected rider_phone redacted for %s delivery: %+v", terminal, orderTrackingResp.Delivery)
+		}
 		reject("UPDATE deliveries SET status='assigned',rider_id=$2 WHERE order_id=$1", terminalOrder, users["rider"])
 	}
 	product := id("INSERT INTO products(vendor_id,name,price) VALUES($1,'Snapshot cylinder',1000) RETURNING id", vendor)
