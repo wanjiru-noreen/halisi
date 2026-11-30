@@ -25,7 +25,12 @@ This document outlines the mandatory production readiness checks, verification p
 
 ---
 
-## 2. Verification Commands and Automation
+## 2. Verification Tiers and Automation
+
+Readiness verification is split into three distinct tiers:
+1. **Automated Unit & Mocked Readiness Checks** (`make readiness-check` without `TEST_DATABASE_URL`): Validates HTTP handlers (`mockPinger`), security headers, `render.yaml` Blueprint structure, and production config rules (`make check-config`).
+2. **Live Database Integration Checks** (`TEST_DATABASE_URL` / `TEST_MIGRATION_DATABASE_URL` set): Executes `TestReadiness_LiveDatabase`, migration up/down idempotency, and PostgreSQL integration suites.
+3. **Mandatory Live Deployed-App Verification** (before release promotion/launch): Runs `make migrate-ping`, `GET /health`, `GET /health/db`, HTTPS/TLS checks, and end-to-end smoke checks against the deployed Render environment, recording actual verification evidence in the launch checklist.
 
 Run the following checks from the repository root prior to cutting a release:
 
@@ -104,16 +109,16 @@ cfg.MaxConnIdleTime = 5 * time.Minute
 ### Runbook 2: Reconciling Dirty Migration State
 - **Symptom**: `make migrate-version` reports `version=X dirty=true`. Further migrations fail with `migration failed: dirty database`.
 - **Cause**: A migration failed mid-execution or connection was severed during DDL.
-- **Action Steps**:
-  1. Connect to production database via management shell.
-  2. Inspect the partially applied tables or constraints in the target schema.
-  3. Manually clean up or complete the partial DDL operations in PostgreSQL.
-  4. Use the migration tool or direct query on `schema_migrations` to clear the dirty flag:
+- **Action Steps** *(Emergency recovery only — never a routine operation)*:
+  1. **Take a Verified Backup First**: Before altering `schema_migrations` or DDL, trigger an on-demand backup in Render or run `pg_dump "$DATABASE_URL" -Fc -f pre_dirty_repair_$(date +%Y%m%d_%H%M%S).dump` and verify the dump is non-empty.
+  2. **Inspect Partially Applied Migration**: Review the exact SQL in `internal/database/migrations/` for version `X` and inspect actual PostgreSQL schema objects (`\dt`, `\d <table>`, constraints) via management shell.
+  3. **Confirm Schema Matches Recorded Version**: Manually repair or complete any partial DDL so the physical schema matches the expected state of version `X` (or `X-1` if rolled back).
+  4. **Record Recovery Decision**: Document the findings, SQL executed, and operator sign-off in the incident log before clearing the dirty flag.
+  5. Clear the dirty flag only after schema consistency is confirmed:
      ```sql
      UPDATE schema_migrations SET dirty = false WHERE version = X;
      ```
-  5. Run `make migrate-version` to confirm `dirty=false`.
-  6. Re-run `make migrate-up` to ensure clean forward progression.
+  6. Run `make migrate-version` to confirm `dirty=false`, then re-run `make migrate-up`.
 
 ### Runbook 3: Emergency Database Restoration
 - **Symptom**: Critical data corruption or catastrophic schema failure requiring full state restoration.
@@ -122,26 +127,24 @@ cfg.MaxConnIdleTime = 5 * time.Minute
   2. Click **Backups**.
   3. Select the target point-in-time recovery checkpoint (a 3-day continuous PITR window for Hobby workspaces, and a 7-day continuous PITR window for Pro or higher workspaces; downloadable manual logical exports are retained for 7 days).
   4. Click **Restore Backup to New Database**.
-  5. Update the web service's `DATABASE_URL` or database reference to point to the restored instance.
+  5. Update the web service's `DATABASE_URL` or database reference to point to the restored instance after validating data integrity.
 - **Action Steps (Logical Restore from pg_dump)**:
   1. Restore the custom-format dump into an isolated recovery/staging database:
      > **Warning**: `--clean` drops database objects before recreating them. Never execute this against the active production database while serving traffic. Restore into an isolated database first (e.g. `$TARGET_DATABASE_URL`) to validate integrity before cutting over.
      ```sh
      pg_restore --clean --if-exists -d "$TARGET_DATABASE_URL" halisi_backup_YYYYMMDD.dump
      ```
-  2. Verify connectivity with `make migrate-ping`.
-  3. Verify schema state with `make migrate-version`.
+  2. Verify connectivity (`make migrate-ping`) and schema state (`make migrate-version`).
+  3. **Verify Application Data Integrity**: Before cutting over production traffic, verify row counts and referential consistency across `orders`, `order_items`, `payments`, `vendors`, `rider_profiles`, and `deliveries`.
 
 ### Runbook 4: Emergency Application Rollback
 - **Symptom**: Newly deployed application version introduces a critical runtime bug.
 - **Action Steps**:
-  1. In Render Dashboard, open the web service `halisi`.
-  2. Navigate to **Deploys**.
-  3. Locate the previous stable deployment and click **Rollback**.
-  4. Render instantly re-activates the previous container image without rebuilding.
-  5. If the new release applied a schema migration that is incompatible with the old code:
-     - **Assess Data Impact & Backup**: Review the down migration SQL (e.g. `000010_commissions_settlements.down.sql`) to verify whether it drops tables, columns, or historical financial/transactional records. Never execute a downgrade blindly without assessing data impact. Take an immediate full database backup (`pg_dump "$DATABASE_URL" -Fc -f pre_downgrade_$(date +%Y%m%d_%H%M%S).dump`) and verify row counts before altering schema objects.
-     - Only once data preservation and impact are confirmed, run `./bin/migrate down` on a management shell to rollback one schema version.
+  1. **Mandatory Compatibility Check**: Before rolling back application code, verify whether any newly applied migrations are backward-compatible with the previous container version. Prioritize backward-compatible (additive) migrations for all releases.
+  2. In Render Dashboard, open the web service `halisi`.
+  3. Navigate to **Deploys**, locate the previous stable deployment, and click **Rollback**.
+  4. If the new release applied an **irreversible or destructive** schema migration (or one that drops/alters transactional data), **do not** run `./bin/migrate down`; instead, deploy a forward fix or restore from the pre-migration backup into a new instance per Runbook 3.
+  5. Only if a down migration is verified non-destructive to live transactional data, take an immediate full backup (`pg_dump "$DATABASE_URL" -Fc -f pre_downgrade_$(date +%Y%m%d_%H%M%S).dump`) before running `./bin/migrate down`.
 
 ### Runbook 5: Secret Leak or Compromised Credentials
 - **Symptom**: An API key, database password, or secret was accidentally shared or compromised.
