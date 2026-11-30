@@ -9,9 +9,37 @@ const saveButton = document.getElementById("save-address");
 const cancelButton = document.getElementById("cancel-edit");
 const locateButton = document.getElementById("locate-me");
 const geoStatus = document.getElementById("geo-status");
+const geoPreview = document.getElementById("geo-preview");
+const geoPreviewCoords = document.getElementById("geo-preview-coords");
+const geoPreviewLink = document.getElementById("geo-preview-link");
+const geoConfirmWrap = document.getElementById("geo-confirm-wrap");
+const geoConfirm = document.getElementById("geo-confirm");
+const clearCoordsBtn = document.getElementById("clear-coords");
 let addresses = [];
 let editingID = null;
 let locateRequestID = 0;
+let requiresGeoConfirm = false;
+
+function updateCoordPreview(latVal, lngVal, needsConfirm = false) {
+  if (!geoPreview) return;
+  const latStr = String(latVal ?? "").trim();
+  const lngStr = String(lngVal ?? "").trim();
+  const lat = Number(latStr);
+  const lng = Number(lngStr);
+  if (latStr !== "" && lngStr !== "" && Number.isFinite(lat) && Number.isFinite(lng)) {
+    if (geoPreviewCoords) geoPreviewCoords.textContent = `GPS pin: ${lat.toFixed(5)}, ${lng.toFixed(5)}`;
+    if (geoPreviewLink) geoPreviewLink.href = `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(lat + "," + lng)}`;
+    if (geoConfirmWrap) geoConfirmWrap.hidden = !needsConfirm;
+    if (geoConfirm && !needsConfirm) geoConfirm.checked = false;
+    requiresGeoConfirm = needsConfirm;
+    geoPreview.hidden = false;
+  } else {
+    geoPreview.hidden = true;
+    if (geoConfirmWrap) geoConfirmWrap.hidden = true;
+    if (geoConfirm) geoConfirm.checked = false;
+    requiresGeoConfirm = false;
+  }
+}
 
 function showError(target, message) {
   target.textContent = message;
@@ -106,6 +134,7 @@ function beginEdit(address) {
   form.elements.city.value = address.city || "";
   form.elements.latitude.value = address.latitude !== null && address.latitude !== undefined ? address.latitude : "";
   form.elements.longitude.value = address.longitude !== null && address.longitude !== undefined ? address.longitude : "";
+  updateCoordPreview(form.elements.latitude.value, form.elements.longitude.value, false);
   document.getElementById("form-eyebrow").textContent = "Update delivery details";
   document.getElementById("form-title").textContent = "Edit address";
   saveButton.textContent = "Save changes";
@@ -121,6 +150,7 @@ function resetForm() {
   form.reset();
   form.elements.latitude.value = "";
   form.elements.longitude.value = "";
+  updateCoordPreview("", "", false);
   document.getElementById("form-eyebrow").textContent = "New delivery address";
   document.getElementById("form-title").textContent = "Add an address";
   saveButton.textContent = "Save address";
@@ -143,11 +173,17 @@ if (locateButton) {
       (pos) => {
         if (requestId !== locateRequestID || targetId !== editingID) return;
         locateButton.disabled = false;
+        if (!Number.isFinite(pos.coords.latitude) || !Number.isFinite(pos.coords.longitude)) {
+          showGeoStatus("Detected coordinates were invalid. Please enter them manually or leave them blank.", true);
+          return;
+        }
         const lat = pos.coords.latitude.toFixed(6);
         const lng = pos.coords.longitude.toFixed(6);
         form.elements.latitude.value = lat;
         form.elements.longitude.value = lng;
-        showGeoStatus(`Location captured (${lat}, ${lng})`);
+        if (geoConfirm) geoConfirm.checked = false;
+        updateCoordPreview(lat, lng, true);
+        showGeoStatus("Location detected. Verify on the map and confirm below before saving.");
       },
       (err) => {
         if (requestId !== locateRequestID || targetId !== editingID) return;
@@ -204,13 +240,18 @@ form.addEventListener("submit", async (event) => {
     }
     const lat = Number(latStr);
     const lng = Number(lngStr);
-    if (Number.isNaN(lat) || lat < -90 || lat > 90) {
-      showError(formError, "Latitude must be a valid number between -90 and 90.");
+    if (!Number.isFinite(lat) || lat < -90 || lat > 90) {
+      showError(formError, "Latitude must be a valid finite number between -90 and 90.");
       saveButton.disabled = false;
       return;
     }
-    if (Number.isNaN(lng) || lng < -180 || lng > 180) {
-      showError(formError, "Longitude must be a valid number between -180 and 180.");
+    if (!Number.isFinite(lng) || lng < -180 || lng > 180) {
+      showError(formError, "Longitude must be a valid finite number between -180 and 180.");
+      saveButton.disabled = false;
+      return;
+    }
+    if (requiresGeoConfirm && geoConfirm && !geoConfirm.checked) {
+      showError(formError, "Please confirm that the detected GPS pin matches your delivery destination, or clear the pin.");
       saveButton.disabled = false;
       return;
     }
@@ -239,6 +280,21 @@ form.addEventListener("submit", async (event) => {
     saveButton.disabled = false;
   }
 });
+
+if (clearCoordsBtn) {
+  clearCoordsBtn.addEventListener("click", () => {
+    form.elements.latitude.value = "";
+    form.elements.longitude.value = "";
+    updateCoordPreview("", "", false);
+    if (geoStatus) geoStatus.hidden = true;
+  });
+}
+
+if (form.elements.latitude && form.elements.longitude) {
+  const syncManualPreview = () => updateCoordPreview(form.elements.latitude.value, form.elements.longitude.value, false);
+  form.elements.latitude.addEventListener("input", syncManualPreview);
+  form.elements.longitude.addEventListener("input", syncManualPreview);
+}
 
 cancelButton.addEventListener("click", resetForm);
 loadAddresses();
