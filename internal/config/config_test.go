@@ -1,6 +1,8 @@
 package config
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -252,4 +254,29 @@ func TestValidateProduction(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestValidateVendorDocDirSymlink(t *testing.T) {
+	base := t.TempDir()
+	mount := filepath.Join(base, "var", "data")
+	outside := filepath.Join(base, "outside")
+	if err := os.MkdirAll(mount, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(outside, 0700); err != nil {
+		t.Fatal(err)
+	}
+	validDir := filepath.Join(mount, "vendor-documents")
+	if err := os.MkdirAll(validDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := validateVendorDocDir(validDir, mount); err != nil {
+		t.Fatalf("expected valid directory inside mount, got: %v", err)
+	}
+	escapedLink := filepath.Join(mount, "escaped-link")
+	if err := os.Symlink(outside, escapedLink); err == nil {
+		if err := validateVendorDocDir(escapedLink, mount); err == nil {
+			t.Fatal("expected symlink escaping mount to be rejected")
+		}
+	}
 }
